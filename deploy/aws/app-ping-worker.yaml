@@ -26,6 +26,12 @@ Parameters:
     Type: String
     Default: DISABLED
     AllowedValues: [ENABLED, DISABLED]
+  ReserveConcurrency:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+Conditions:
+  ReserveWorkerConcurrency: !Equals [!Ref ReserveConcurrency, 'true']
 Resources:
   AppPingWorker:
     Type: AWS::Lambda::Function
@@ -38,7 +44,7 @@ Resources:
       Role: !Ref WorkerRoleArn
       MemorySize: 256
       Timeout: 240
-      ReservedConcurrentExecutions: 1
+      ReservedConcurrentExecutions: !If [ReserveWorkerConcurrency, 1, !Ref 'AWS::NoValue']
       Environment:
         Variables:
           SAFE_MIND_ENV: production

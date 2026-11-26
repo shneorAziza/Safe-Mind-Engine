@@ -20,6 +20,10 @@ Parameters:
     Type: String
     Default: DISABLED
     AllowedValues: [ENABLED, DISABLED]
+  ReserveConcurrency:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
   SendAlerts:
     Type: String
     Default: 'false'
@@ -35,6 +39,7 @@ Parameters:
     Default: safe_mind_parent_alert
 Conditions:
   AlertsEnabled: !Equals [!Ref SendAlerts, 'true']
+  ReserveWorkerConcurrency: !Equals [!Ref ReserveConcurrency, 'true']
 Resources:
   ConversationWorker:
     Type: AWS::Lambda::Function
@@ -47,7 +52,7 @@ Resources:
       Role: !Ref WorkerRoleArn
       MemorySize: 512
       Timeout: 290
-      ReservedConcurrentExecutions: 1
+      ReservedConcurrentExecutions: !If [ReserveWorkerConcurrency, 1, !Ref 'AWS::NoValue']
       Environment:
         Variables:
           SAFE_MIND_ENV: production
