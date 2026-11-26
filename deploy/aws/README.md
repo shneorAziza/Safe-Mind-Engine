@@ -55,6 +55,12 @@ variables when adding the Batch settings. The public gateway forwards requests t
 FastAPI. Internal callers of `POST /v1/ingest/messages` in production must send the
 existing server-side integration bearer token.
 
+If uploading an updated public Lambda base layer fails, the release can
+reuse the current production Python 3.12 image as a base. Build from the
+repository root with `-f deploy/aws/Dockerfile.lambda-reuse` and pass the
+previous resolved image URI as `--build-arg RUNTIME_IMAGE=...`. Verify the
+result independently before publishing its digest.
+
 ## Parent-phone access rollout
 
 For the first public release, preseed the approved numbers and enable
@@ -93,6 +99,9 @@ The Android adapter starts disabled. Set
 [published Luna context window](https://developers.openai.com/api/docs/models/gpt-6-luna)
 of 1,050,000. The adapter reserves space for request instructions, schema,
 output, and framing and uses a conservative UTF-8 input bound.
+When the account has no spare capacity for reserved concurrency, pass
+`ReserveConcurrency=false` to both worker stacks. The default reserves one
+execution per worker on accounts with sufficient quota.
 
 1. Deploy the worker stack with `CAPABILITY_IAM`, its execution role ARN,
    image digest, and Secrets Manager references. Prepare the MongoDB URI and OpenAI

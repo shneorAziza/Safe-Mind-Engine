@@ -1,0 +1,9 @@
+ARG RUNTIME_IMAGE
+FROM ${RUNTIME_IMAGE}
+
+ENV PYTHONDONTWRITEBYTECODE=1 PIP_NO_CACHE_DIR=1
+RUN rm -rf /var/task/safe_mind
+COPY pyproject.toml /var/task/
+COPY safe_mind /var/task/safe_mind
+RUN python -m pip install --no-cache-dir /var/task
+CMD ["safe_mind.lambda_handler.handler"]

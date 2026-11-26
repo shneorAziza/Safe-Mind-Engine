@@ -1,6 +1,6 @@
 # SafeMind Project Status
 
-Last updated 2026-11-25
+Last updated 2026-11-26
 
 This is the current handoff. Update it at the end of every session with the
 implementation, verification and deployment state. Keep durable design rules
@@ -9,25 +9,30 @@ in [AI_AGENT_CONTEXT.md](AI_AGENT_CONTEXT.md) and rollout instructions in the
 
 ## Production
 
-- The existing `safe-mind-api` AWS Lambda is active in `us-east-1` and uses an
-  `x86_64` image, MongoDB and API Gateway. The 2026-11-22 read-only check
-  found neither `SAFE_MIND_CONVERSATION_MODE` nor
-  `SAFE_MIND_CONVERSATION_APP_GROUPING` configured. The conversation, Android
-  grouping and Eval release candidate remains local. No image was pushed
-  and no AWS resource was changed.
-- The public gateway forwards requests to FastAPI. The existing production
-  Lambda already has an integration token configured. The new requirement
-  for that token on `POST /v1/ingest/messages` is in the local candidate.
-- On 2026-11-25, the read-only public check returned `200 ready`. Live OpenAPI
-  still lacked the new ping, conversation status and App Access routes.
-  The existing integration-token setting is present, and the new phone
-  allowlist flag is absent. No production configuration was changed.
-- The rollout planning follow-up confirmed that the HTTP API's
-  `ANY /{proxy+}` route uses the unqualified `safe-mind-api` Lambda ARN, with
-  automatic deployment on the default stage and no existing Lambda alias.
-  The owner selected manual preseeding before the first enforced public
-  release. No numbers were written to MongoDB and no deployment was made
-  during planning.
+- On 2026-11-26, the public API Gateway integration moved to the
+  `safe-mind-api:prod` alias and was switched from baseline version 1 to
+  release version 2 after private checks. Version 2 has phone enforcement,
+  Android grouping and Batch enabled. The exact four approvals were verified
+  in production MongoDB before cutover and through public Eval afterward.
+  Public readiness returned `200`, a number outside the allowlist returned
+  `403` before OTP delivery, and unauthenticated Ping and App Access returned
+  `401`. There were no active unapproved devices to reconcile.
+- API and both worker Lambdas use the ECR image digest
+  `sha256:97138cc339a3eda50c7693240402e94731a088e36192c07d86be72d81ce01b85`.
+  The application source is commit `ca6f8ab`. The image reused the prior
+  production Python 3.12 runtime after the full upload timed out. Worker
+  templates use commit `ca2a6b6`, with reserved concurrency disabled for
+  the account's quota.
+- The production MongoDB, OpenAI and WhatsApp worker secret references
+  were configured from the existing API settings without recording values.
+  The project owner confirmed approval for processing real conversations
+  through Batch. A direct synthetic Luna request passed with the production
+  credential. A synthetic production Batch was accepted and pending at the
+  initial check. Both worker functions passed manual invocations without
+  sending messages. AWS Scheduler confirmed both schedules enabled at
+  five-minute intervals. The App Ping worker is active. The conversation
+  worker polls Batch with parent-alert delivery off pending distinct
+  authorization.
 
 ## Staging
 
@@ -228,39 +233,15 @@ in [AI_AGENT_CONTEXT.md](AI_AGENT_CONTEXT.md) and rollout instructions in the
   read-only validation. Live AWS checks for the combined candidate could not
   run because AWS credentials were unavailable during the release review.
 
-## Pending before production
+## Production follow-up
 
-The 2026-11-25 local run verified the current worktree and a local Lambda image.
-The combined candidate still contains uncommitted work. There is no AWS staging
-environment. After funding the OpenAI account, Direct passed and Batch
-submission was accepted. A prior live synthetic run verified Batch scoring,
-import and cleanup. The latest synthetic run was still pending at the end of
-its polling window. The owner confirmed that this delay does not change the
-planned Batch rollout.
-
-1. Capture the intended release changes in a reproducible revision and record
-   the published image digest when release is approved. The Linux AMD64 image
-   smoke and Python wheel check passed locally. Verify that existing production
-   callers of internal ingestion send the integration token required by this image.
-2. Supply valid MongoDB and OpenAI secret references for the worker and
-   verify deployment permissions. The 2026-11-25 read-only recheck found
-   that neither of the default references nor either default WhatsApp
-   reference under `safe-mind/prod/` exists. Supply explicit existing
-   references or provision the defaults before enabling the corresponding
-   workers. Secret values were not read.
-3. Complete the Hebrew and English cost and alert comparison in the AWS runbook. With no
-   AWS staging environment, verify the actual Android binary against an isolated
-   test API and account for AWS integration checks before enabling features.
-4. Obtain a decision on provider retention and eligibility from Legal before
-   processing real conversations through Batch. Production deployment and
-   activation are pending explicit approval.
-5. For app availability alerts, both worker templates passed validation.
-   Verify cutoff, deduplication, recovery and actual delivery with the approved
-   Meta template in an isolated test flow.
-   Roll out the API and frontend check-ins before enabling the independent
-   worker schedule.
-6. For access enforcement, prepare and test a candidate with enforcement
-   enabled while production stays on the current version. Preseed and
-   verify the approved numbers in the production database before moving the
-   public alias. After cutover, reconcile unapproved existing tokens.
-   Follow the AWS runbook for rollout.
+- Verify one approved Android device can complete WhatsApp login and submit
+  an authenticated Ping. No OTP or alert was sent during release verification.
+- Confirm the synthetic production Batch result is imported and provider
+  files are removed. A prior synthetic run already verified that lifecycle.
+- Observe the two schedules and CloudWatch worker logs during initial use.
+  Conversation alerts can be enabled separately after explicit authorization
+  for WhatsApp delivery.
+- Verify existing server-side callers of `POST /v1/ingest/messages` supply
+  the configured integration token. Complete the documented Hebrew and
+  English cost comparison with representative synthetic traffic.
