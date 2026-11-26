@@ -3,6 +3,9 @@ from collections.abc import AsyncIterator
 from time import perf_counter
 
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
 from safe_mind.api.app_auth import router as app_auth_router
 from safe_mind.api.health import router as health_router
@@ -25,12 +28,29 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 def create_app() -> FastAPI:
     app = FastAPI(title=settings.api_title, lifespan=lifespan)
 
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        path = request.url.path
+        if path in {
+            "/v1/app/messages", "/v1/app/ping", "/v1/auth/start", "/v1/auth/verify",
+            "/v1/ingest/messages",
+            "/v1/integrations/next/messages",
+        } or path.startswith(("/eval/conversations/simulations", "/eval/app-access")):
+            return JSONResponse(
+                status_code=422,
+                content={"detail": [
+                    {key: error[key] for key in ("loc", "type", "msg")}
+                    for error in exc.errors()
+                ]},
+            )
+        return await request_validation_exception_handler(request, exc)
+
     @app.middleware("http")
     async def record_http_metrics(request: Request, call_next):
         started_at = perf_counter()
         response = await call_next(request)
         elapsed_ms = (perf_counter() - started_at) * 1000
-        route = request.url.path
+        route = getattr(request.scope.get("route"), "path", request.url.path)
         method = request.method
         status_family = f"{response.status_code // 100}xx"
         metrics.increment("http.requests.total")

@@ -192,6 +192,14 @@ class SQLiteVectorStore:
             )
             connection.execute(
                 """
+                create table if not exists app_pings (
+                    child_user_id text primary key,
+                    last_ping_at text not null
+                )
+                """
+            )
+            connection.execute(
+                """
                 create table if not exists app_login_challenges (
                     id text primary key,
                     child_user_id text not null,
@@ -893,6 +901,19 @@ class SQLiteVectorStore:
                 (token_hash,),
             ).fetchone()
         return _app_user_from_row(row)
+
+    def record_app_ping(self, token_hash: str) -> bool:
+        with self._connect() as connection:
+            result = connection.execute(
+                """
+                insert into app_pings (child_user_id, last_ping_at)
+                select child_user_id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                from app_users where token_hash = ?
+                on conflict(child_user_id) do update set last_ping_at = excluded.last_ping_at
+                """,
+                (token_hash,),
+            )
+            return bool(result.rowcount)
 
     def get_app_user_by_child_user_id(self, child_user_id: UUID) -> AppUser | None:
         with self._connect() as connection:

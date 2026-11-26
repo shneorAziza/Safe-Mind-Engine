@@ -1,10 +1,10 @@
-import secrets
 from datetime import UTC, datetime
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from fastapi import APIRouter, Header, HTTPException, status
+from fastapi import APIRouter, Header
 from pydantic import BaseModel, ConfigDict, Field
 
+from safe_mind.api.integration_auth import require_integration_auth
 from safe_mind.core.config import settings
 from safe_mind.core.metrics import metrics, timer
 from safe_mind.pipeline import process_message
@@ -57,7 +57,7 @@ def ingest_next_messages(
 ) -> NextBatchIngestResponse:
     metrics.increment("next_ingest.requests.total")
     metrics.increment("next_ingest.messages.received", len(payload.messages))
-    _require_integration_auth(authorization)
+    require_integration_auth(authorization)
 
     child_user_id = _stable_uuid("firebase-user", payload.uid)
     device_id = _stable_uuid("firebase-device", payload.uid, payload.device_id)
@@ -106,24 +106,6 @@ def ingest_next_messages(
         device_id=device_id,
         events=events,
     )
-
-
-def _require_integration_auth(authorization: str | None) -> None:
-    token = settings.integration_api_token
-    if not token:
-        if settings.env.lower() == "production":
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Integration API token is not configured.",
-            )
-        return
-
-    expected = f"Bearer {token}"
-    if authorization is None or not secrets.compare_digest(authorization, expected):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Integration authentication required.",
-        )
 
 
 def _stable_uuid(*parts: str) -> UUID:

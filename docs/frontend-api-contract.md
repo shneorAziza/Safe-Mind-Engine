@@ -22,6 +22,11 @@ All request and response bodies are JSON.
 
 The frontend receives a permanent token after phone verification.
 
+When the parent-phone allowlist is enforced, an unapproved number receives
+`403` from either registration step. After an approval is removed, the
+device's existing token returns `401`; reapproval requires signing in again
+with a fresh WhatsApp code. The request fields are unchanged.
+
 For every authenticated request, send:
 
 ```http
@@ -47,7 +52,7 @@ Request:
 {
   "deviceId": "device-unique-id-from-client",
   "name": "Parent Or Child Name",
-  "phoneNumber": "+972584853770"
+  "phoneNumber": "+972500000001"
 }
 ```
 
@@ -91,7 +96,7 @@ Request:
 ```json
 {
   "challengeId": "5c7b0d66-4fd4-4fa4-9fd5-4ff1f0031d0c",
-  "phoneNumber": "+972584853770",
+  "phoneNumber": "+972500000001",
   "code": "123456"
 }
 ```
@@ -104,7 +109,7 @@ Response:
   "deviceId": "c371f115-e27a-53b2-81fb-51fd608cca70",
   "externalDeviceId": "device-unique-id-from-client",
   "name": "Parent Or Child Name",
-  "phoneNumber": "+972584853770",
+  "phoneNumber": "+972500000001",
   "token": "permanent-token-value"
 }
 ```
@@ -140,7 +145,7 @@ Response:
   "deviceId": "c371f115-e27a-53b2-81fb-51fd608cca70",
   "externalDeviceId": "device-unique-id-from-client",
   "name": "Parent Or Child Name",
-  "phoneNumber": "+972584853770"
+  "phoneNumber": "+972500000001"
 }
 ```
 
@@ -176,13 +181,13 @@ Response:
   "deviceId": "c371f115-e27a-53b2-81fb-51fd608cca70",
   "externalDeviceId": "device-unique-id-from-client",
   "name": "Updated Name",
-  "phoneNumber": "+972584853770"
+  "phoneNumber": "+972500000001"
 }
 ```
 
 ## 5. Send Messages Batch
 
-This is the final frontend endpoint for sending messages to the backend.
+Use this endpoint to send messages to the backend.
 
 ```http
 POST /v1/app/messages
@@ -303,7 +308,84 @@ Missing or invalid token.
 
 Invalid request body, missing fields, too many messages, invalid timestamp, etc.
 
-## 6. Health Check
+### Conversation processing mode
+
+When conversation processing is enabled, each existing `messages[].text` field contains one
+complete transcript. Send one stable `messageId` (or `eventId`) per conversation and reuse
+it when retrying. The server keeps the 10,000-character limit and scores each item once,
+regardless of how many turns it contains.
+
+- `202`: the response keeps its existing shape. In Batch mode `accepted` acknowledges
+  provider intake. `storedSignal.stored` may be false until a result is saved.
+- `GET /v1/app/messages/{eventId}`: use the same bearer token to check `submitting`,
+  `pending`, `completed`, or `failed`. An unknown or unrelated event returns `404`.
+  If `retryable` is true, resend the transcript with the same ID. There is one additional
+  processing attempt per conversation.
+- `429`: the request would exceed the user's UTC intake-day quota (50 by default).
+  No new conversation from the request is accepted. Read `detail.remaining` and
+  `Retry-After`; resend no more than the remaining allowance or wait until the reset.
+  Replays of previously reserved IDs do not use another slot.
+- `503`: submission is unconfirmed or an attempt failed and can be retried. Honor
+  `Retry-After` and reuse IDs. Other events in that request may already be pending or
+  completed. `502` indicates processing failed and the retry allowance is exhausted.
+
+### Android grouped capture
+
+With `SAFE_MIND_CONVERSATION_APP_GROUPING=true` in `batch` or `direct` mode,
+requests whose items all have `sourceType: "accessibility"` and a `sender`
+use grouped capture. Continue sending individual messages with stable
+`messageId`, `timestamp`, `sourceApp`, `sender` and `text`. The sender values
+used by Android are `user`, `assistant` and `unknown`. The request and
+per-message size limits still apply. The server groups new turns by source and
+UTC capture day within the request, orders them by time, and only splits a
+group when the redacted input exceeds its configured context budget.
+
+- `202` keeps `received`, `accepted` and one `events` entry per input message.
+  `accepted` counts messages whose every associated unit is pending at the
+  provider or completed. Each entry lists all associated `eventIds` and keeps
+  `eventId` as the first one. A skipped, failed or still-submitting unit
+  can reduce the accepted count. A successful HTTP response lets Android
+  release the request even if some messages were skipped or failed.
+- The limit is 50 new analysis units per child per UTC intake day by default.
+  Above the limit, units are marked `skipped` with reason
+  `daily_conversation_limit` and do not consume quota. Replays reuse their
+  previous assignments, including skips, even after the quota resets.
+- For a recoverable submission, `503` includes `Retry-After`. The status
+  endpoint exposes pending, completed, failed and skipped units. A retryable
+  failure needs every original member message with its original ID and
+  content. A failure after `202` is recorded and is not automatically retried
+  without the original input. An eligible missing score excludes that day
+  from the baseline and alert decisions under the existing closure rules.
+
+The full-transcript contract above remains available. Its items should omit
+`sender` to continue using that contract when grouping is enabled.
+
+## 6. App Check-In
+
+```http
+POST /v1/app/ping
+Authorization: Bearer <token>
+Content-Type: application/json
+```
+
+```json
+{"deviceId":"device-unique-id-from-client"}
+```
+
+Send the original registration device ID (returned as `externalDeviceId` at
+verification). A successful request returns `204 No Content`. The server
+records the time in UTC. Missing or invalid credentials return `401`, a device
+mismatch returns `403`, and an invalid request body returns `422`.
+
+Send the first check-in after verification. Schedule background check-ins with
+enough margin before the 24-hour deadline for delays and retries, and retry
+transient failures with the same body. The endpoint accepts repeated check-ins.
+
+Once a device has checked in, the alert worker can notify its registered parent
+after 24 hours without a successful check-in. Each outage can trigger one
+automatic WhatsApp attempt. A new successful check-in starts a fresh period.
+
+## 7. Health Check
 
 Useful for connectivity checks.
 
@@ -349,6 +431,7 @@ Response:
 5. Use `Authorization: Bearer <token>` for all future calls.
 6. Send messages with `POST /v1/app/messages`.
 7. Use `PATCH /v1/me` if the user changes name.
+8. Send periodic app check-ins with `POST /v1/app/ping`.
 
 ## Endpoints Not Intended For Frontend
 

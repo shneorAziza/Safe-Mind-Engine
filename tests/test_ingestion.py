@@ -1,9 +1,21 @@
+import pytest
 from fastapi.testclient import TestClient
 
+from safe_mind.core.config import settings
 from safe_mind.main import app
 
 
-def test_ingest_message_acknowledges_event() -> None:
+@pytest.mark.parametrize("path", ["/v1/ingest/messages", "/v1/integrations/next/messages"])
+def test_invalid_ingestion_does_not_echo_input(path) -> None:
+    response = TestClient(app).post(path, json={"text": "PRIVATE_TRANSCRIPT"})
+
+    assert response.status_code == 422
+    assert "PRIVATE_TRANSCRIPT" not in response.text
+
+
+def test_ingest_message_acknowledges_event(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "env", "production")
+    monkeypatch.setattr(settings, "integration_api_token", "internal-secret")
     client = TestClient(app)
     payload = {
         "event_id": "6fbdad90-89c7-4f7a-85a3-679a0ce29952",
@@ -16,7 +28,17 @@ def test_ingest_message_acknowledges_event() -> None:
         "locale": "en",
     }
 
-    response = client.post("/v1/ingest/messages", json=payload)
+    assert client.post("/v1/ingest/messages", json=payload).status_code == 401
+    assert client.post(
+        "/v1/ingest/messages",
+        json=payload,
+        headers={"Authorization": "Bearer wrong"},
+    ).status_code == 401
+    response = client.post(
+        "/v1/ingest/messages",
+        json=payload,
+        headers={"Authorization": "Bearer internal-secret"},
+    )
 
     assert response.status_code == 202
     assert response.json() == {

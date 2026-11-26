@@ -461,6 +461,32 @@ EVAL_HTML = """
       grid-template-columns: repeat(4, minmax(120px, 1fr));
       gap: 10px;
     }
+    .conversation-summary { container-type: inline-size; }
+    .app-access-layout { grid-template-columns: 1fr; }
+    .app-access-nav { align-self: center; flex: 0 0 auto; }
+    .app-access-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+      gap: 14px;
+    }
+    .app-access-panel { min-width: 0; margin: 0; }
+    .app-access-form { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 12px; }
+    .app-access-form .field { flex: 1 1 200px; }
+    .app-access-list { padding: 0; list-style: none; }
+    .app-access-list li {
+      display: flex; justify-content: space-between; align-items: center; gap: 12px;
+      padding: 8px 0; border-top: 1px solid var(--line);
+    }
+    .app-access-remove { background: #fff; color: var(--danger); border: 1px solid var(--line); }
+    .app-access-remove:hover { background: #fff5f5; }
+    .metric-grid.conversation-summary-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    .conversation-summary-grid > .metric { grid-column: span 2; }
+    .conversation-summary-grid > .metric:nth-last-child(-n+2) { grid-column: span 3; }
+    @container (min-width: 700px) {
+      .metric-grid.conversation-summary-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+      .conversation-summary-grid > .metric { grid-column: auto; }
+      .conversation-summary-grid > .metric:nth-last-child(-n+2) { grid-column: auto; }
+    }
     .metric, .stage, .message-card, .empty {
       border: 1px solid var(--line);
       border-radius: 8px;
@@ -544,6 +570,34 @@ EVAL_HTML = """
     .row-baseline { background: #edf6ff; }
     .row-deviation { background: #fff7ed; }
     .row-push { background: #fff0f1; }
+    .eval-disclosure { margin-block: 8px; }
+    .eval-disclosure summary, .eval-conversation summary { cursor: pointer; }
+    .eval-conversation.score-history-row { display: block; }
+    .eval-conversation summary {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 5px 8px;
+      list-style: none;
+      direction: ltr;
+    }
+    .eval-conversation summary::-webkit-details-marker { display: none; }
+    .eval-conversation summary::before { content: "▸"; grid-column: 1; grid-row: 1; }
+    .eval-conversation[open] summary::before { content: "▾"; }
+    .eval-conversation-identity, .eval-conversation-status {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .eval-conversation-identity { grid-column: 2; grid-row: 1; }
+    .eval-conversation-status { grid-column: 3; grid-row: 1; justify-self: end; justify-content: end; }
+    .eval-conversation-scores { grid-column: 1 / -1; grid-row: 2; }
+    .eval-conversation .score-history-text { direction: ltr; text-align: left; }
+    .eval-wrap { overflow-wrap: anywhere; }
+    .eval-timeline-scroll { overflow-x: auto; }
+    .eval-conversation-timeline { min-width: 655px; }
+    .eval-conversation-timeline .eval-day-status { width: 145px; text-align: right; }
     .detail-row { background: #fbfcfd; }
     .detail-cell {
       padding: 0;
@@ -627,42 +681,7 @@ EVAL_HTML = """
       white-space: pre-wrap;
       overflow-wrap: anywhere;
     }
-    .decision-deltas {
-      display: grid;
-      gap: 7px;
-      max-height: 182px;
-      overflow: auto;
-      padding-right: 2px;
-      direction: rtl;
-      text-align: right;
-    }
-    .decision-delta-item {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      gap: 8px;
-      align-items: center;
-      min-height: 34px;
-      border: 1px solid var(--line);
-      border-radius: 8px;
-      background: #fbfcfd;
-      padding: 6px 8px;
-      color: #102033;
-      font-size: 13px;
-      font-weight: 760;
-      line-height: 1.25;
-    }
-    .decision-delta-name {
-      min-width: 0;
-      overflow-wrap: anywhere;
-    }
-    .decision-delta-value {
-      direction: ltr;
-      unicode-bidi: isolate;
-      white-space: nowrap;
-      border-radius: 999px;
-      padding: 2px 8px;
-      font-weight: 860;
-    }
+    .eval-deviation-metrics { margin-block-start: 8px; }
     .decision-summary {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -826,6 +845,8 @@ EVAL_HTML = """
     }
     @media (max-width: 720px) {
       .topbar-inner, .workspace-head { align-items: stretch; flex-direction: column; }
+      .app-access-nav { align-self: flex-end; }
+      .app-access-grid { grid-template-columns: 1fr; }
       .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .detail-grid { grid-template-columns: 1fr; }
       .split, .grid-2, .dataset-meta-grid { grid-template-columns: 1fr; }
@@ -835,164 +856,12 @@ EVAL_HTML = """
 </head>
 <body>
   <div id="root"></div>
+  <script src="/eval/assets/dashboard.js"></script>
   <script>
     const h = React.createElement;
-    const { useEffect, useState } = React;
-    const seededSyntheticUserId = "55555555-6666-4777-8888-999999999999";
-    const sampleDataset = [
-      "timestamp,message",
-      "2026-01-03 09:15,I barely slept last night",
-      "2026-01-03 22:40,Everything feels pointless",
-      "2026-01-04 08:10,I am going to school now",
-      "2026-01-14 21:35,I feel alone again and I cannot calm down"
-    ].join("\\n");
-    const stages = [
-      "input",
-      "privacy_redaction",
-      "psychological_analyzer",
-      "signal_storage"
-    ];
-    const stageLabels = {
-      input: "Raw Messages",
-      privacy_redaction: "1. Privacy",
-      psychological_analyzer: "2. Psychological Analyzer",
-      signal_storage: "3. Signal JSON + Baseline"
-    };
-
-    function App() {
-      const [knownUsers, setKnownUsers] = useState([]);
-      const [childUserId, setChildUserId] = useState("");
-      const [startDay, setStartDay] = useState("");
-      const [timelineDays, setTimelineDays] = useState(30);
-      const [datasetText, setDatasetText] = useState(sampleDataset);
-      const [datasetFormat, setDatasetFormat] = useState("csv");
-      const [uid, setUid] = useState("");
-      const [parentPhone, setParentPhone] = useState("");
-      const [alertDays, setAlertDays] = useState("2026-01-17, 2026-01-24");
-      const [sendAlerts, setSendAlerts] = useState(false);
-      const [activeView, setActiveView] = useState("dashboard");
-      const [runData, setRunData] = useState(null);
-      const [runJob, setRunJob] = useState(null);
-      const [timelineData, setTimelineData] = useState(null);
-      const [error, setError] = useState("");
-      const [loadingRun, setLoadingRun] = useState(false);
-      const [loadingTimeline, setLoadingTimeline] = useState(false);
-
-      useEffect(() => {
-        loadKnownUsers();
-      }, []);
-
-      async function loadKnownUsers(selectedUserId = "") {
-        try {
-          const response = await fetch("/eval/alerts/users");
-          if (!response.ok) return;
-          const data = await response.json();
-          setKnownUsers(data.users || []);
-          const current = selectedUserId || childUserId || seededSyntheticUserId;
-          if (current && (data.users || []).includes(current)) {
-            setChildUserId(current);
-          }
-        } catch (_) {
-          return;
-        }
-      }
-
-      async function loadTimeline(nextChildUserId = childUserId) {
-        setError("");
-        const resolvedChildUserId = String(nextChildUserId || "").trim();
-        if (!resolvedChildUserId) {
-          setError("Enter a child user ID or run a dataset simulation first.");
-          return;
-        }
-        setLoadingTimeline(true);
-        try {
-          const params = new URLSearchParams({
-            child_user_id: resolvedChildUserId,
-            days: String(timelineDays || 30)
-          });
-          if (startDay) params.set("start_day", startDay);
-          const response = await fetch(`/eval/alerts/timeline?${params.toString()}`);
-          if (!response.ok) throw new Error(await response.text());
-          const data = await response.json();
-          setTimelineData(data);
-          setChildUserId(data.child_user_id);
-          setActiveView("dashboard");
-        } catch (err) {
-          setError(err.message);
-        } finally {
-          setLoadingTimeline(false);
-        }
-      }
-
-      async function runEval() {
-        setError("");
-        if (!datasetText.trim()) {
-          setError("Paste a CSV or JSON dataset first.");
-          return;
-        }
-        setLoadingRun(true);
-        setRunJob(null);
-        try {
-          const response = await fetch("/eval/datasets/jobs", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              dataset_text: datasetText,
-              dataset_format: datasetFormat,
-              child_user_id: null,
-              uid: uid.trim() || null,
-              parent_phone: parentPhone.trim() || null,
-              send_alerts: sendAlerts,
-              source_app: "eval-dataset",
-              locale: "he"
-            })
-          });
-          if (!response.ok) throw new Error(await response.text());
-          const job = await response.json();
-          setRunJob(job);
-          const data = await pollDatasetJob(job.job_id);
-          setRunData(data);
-          setChildUserId(data.child_user_id);
-          setTimelineData(data.timeline);
-          setStartDay(data.start_day);
-          setTimelineDays(Math.max(1, data.timeline?.days?.length || 30));
-          setActiveView("summary");
-          await loadKnownUsers(data.child_user_id);
-        } catch (err) {
-          setError(err.message);
-        } finally {
-          setLoadingRun(false);
-        }
-      }
-
-      async function pollDatasetJob(jobId) {
-        let lastStatus = null;
-        for (;;) {
-          const response = await fetch(`/eval/datasets/jobs/${encodeURIComponent(jobId)}`);
-          if (!response.ok) throw new Error(await response.text());
-          const status = await response.json();
-          lastStatus = status;
-          setRunJob(status);
-          if (status.status === "succeeded") return status.result;
-          if (status.status === "failed") {
-            throw new Error(status.error || "Dataset simulation failed.");
-          }
-          await sleep(1800);
-        }
-      }
-
-      function exportCurrentView() {
-        if (activeView === "dashboard") {
-          exportDashboardExcel(timelineData);
-          return;
-        }
-        exportRunExcel(runData);
-      }
-
-      const canExport = activeView === "dashboard"
-        ? Boolean(timelineData?.days?.length)
-        : Boolean(runData?.timeline?.days?.length);
-
+    const { useState } = React;
+    function EvalShell({ activeView, setActiveView, canExport, exportCurrentView, sidebar, error, content }) {
+      const managingAccess = activeView === "access";
       return h("div", { className: "app-shell" },
         h("header", { className: "topbar" },
           h("div", { className: "topbar-inner" },
@@ -1004,203 +873,37 @@ EVAL_HTML = """
                   "Dataset simulation for historical monitoring, daily flags, and parent-alert decisions."
                 )
               )
+            ),
+            h("div", { className: "tabs app-access-nav" },
+              h(TabButton, { active: managingAccess, tone: "dashboard", onClick: () => setActiveView("access") }, "App Access")
             )
           )
         ),
-        h("main", { className: "layout" },
-          h("aside", { className: "sidebar" },
-            h(PipelineControls, {
-              datasetText, setDatasetText, datasetFormat, setDatasetFormat,
-              uid, setUid, parentPhone, setParentPhone, sendAlerts, setSendAlerts,
-              alertDays, setAlertDays, loadingRun, runEval
-            }),
-            h(DashboardControls, {
-              knownUsers, childUserId, setChildUserId, startDay, setStartDay,
-              timelineDays, setTimelineDays, loadingTimeline, loadTimeline
-            }),
-            error ? h("div", { className: "error" }, error) : null
+        h("main", { className: managingAccess ? "layout app-access-layout" : "layout" },
+          !managingAccess && h("aside", { className: "sidebar" }, sidebar,
+            error ? h("div", { className: "error", role: "alert" }, error) : null
           ),
           h("section", { className: "workspace" },
             h("div", { className: "workspace-head" },
               h("div", null,
-                h("h2", null, activeView === "dashboard" ? "Alert Dashboard" : "Dataset Run"),
-                h("p", { className: "subtle" }, "Fixed baseline, daily drift, gate decisions, and alert delivery status.")
+                h("h2", null, managingAccess ? "App Access"
+                  : activeView === "dashboard" ? "Alert Dashboard" : "Dataset Run"),
+                !managingAccess && h("p", { className: "subtle" },
+                  "Fixed baseline, daily drift, gate decisions, and alert delivery status.")
               ),
               h("div", { className: "workspace-actions" },
-                h("button", {
-                  type: "button",
-                  className: "button-export",
-                  disabled: !canExport,
-                  onClick: exportCurrentView
-                }, "Export Excel"),
+                !managingAccess && h("button", { type: "button", className: "button-export", disabled: !canExport,
+                  onClick: exportCurrentView }, "Export Excel"),
                 h("div", { className: "tabs" },
                   h(TabButton, { active: activeView === "dashboard", tone: "dashboard", onClick: () => setActiveView("dashboard") }, "Dashboard"),
                   h(TabButton, { active: activeView === "summary", tone: "run", onClick: () => setActiveView("summary") }, "Run")
                 )
               )
             ),
-            h("div", { className: "content" },
-              loadingRun
-                ? h(LoadingState, {
-                    title: "Running dataset simulation",
-                    subtitle: runJob
-                      ? "The server is processing the dataset in the background. You can follow the message count below."
-                      : "Queued job. The server can keep processing large datasets while this screen polls for progress.",
-                    progress: runJob
-                  })
-                : loadingTimeline
-                  ? h(LoadingState, {
-                      title: "Loading alert dashboard",
-                      subtitle: "Fetching stored signal days and rebuilding the monitoring timeline."
-                    })
-                  : activeView === "dashboard"
-                    ? h(AlertDashboard, { data: timelineData })
-                    : h(DatasetResults, { data: runData })
-            )
+            h("div", { className: "content" }, content)
           )
         )
       );
-    }
-
-    function sleep(ms) {
-      return new Promise((resolve) => setTimeout(resolve, ms));
-    }
-
-    function exportDashboardExcel(data) {
-      if (!data || !data.days || !data.days.length) return;
-      const baselineDays = data.days.filter((day) => day.phase === "baseline").length;
-      const monitoringDays = data.days.filter((day) => day.phase === "monitoring").length;
-      const deviationDays = data.days.filter((day) => day.is_deviation).length;
-      const pushDays = data.days.filter((day) => day.should_send_push).length;
-      const summaryRows = [
-        ["Export type", "Alert Dashboard"],
-        ["Child user ID", data.child_user_id],
-        ["Start day", data.start_day],
-        ["End day", data.end_day],
-        ["Baseline days", baselineDays],
-        ["Monitoring days", monitoringDays],
-        ["Deviation days", deviationDays],
-        ["Push decisions", pushDays],
-        ["Baseline range", baselineRangeText(data.days)]
-      ];
-      downloadExcelFile(
-        `safe-mind-dashboard-${safeFilePart(data.child_user_id)}-${data.start_day || "start"}-${data.end_day || "end"}.xls`,
-        [
-          { title: "Summary", rows: summaryRows },
-          { title: "Daily timeline", rows: timelineExportRows(data.days) }
-        ]
-      );
-    }
-
-    function exportRunExcel(data) {
-      if (!data || !data.timeline?.days?.length) return;
-      const finalized = data.finalized_days || [];
-      const finalizedByDay = Object.fromEntries(finalized.map((item) => [item.day, item]));
-      const timelineDays = data.timeline.days || [];
-      const dryRunAlerts = finalized.filter((item) => item.alert_delivery === "dry_run").length;
-      const deviationDays = timelineDays.filter((day) => day.is_deviation).length;
-      const pushDays = timelineDays.filter((day) => day.should_send_push).length;
-      const maxStreak = timelineDays.reduce((max, day) => Math.max(max, day.deviations_in_window || 0), 0);
-      const runtime = data.runtime || {};
-      const summaryRows = [
-        ["Export type", "Dataset Run"],
-        ["Child user ID", data.child_user_id],
-        ["UID", data.uid],
-        ["Start day", data.start_day],
-        ["End day", data.end_day],
-        ["Messages processed", data.count],
-        ["Flagged days", deviationDays],
-        ["Push days", pushDays],
-        ["Max streak", maxStreak],
-        ["Dry-run alerts", dryRunAlerts],
-        ["WhatsApp sent", data.whatsapp_sent],
-        ["WhatsApp skipped", data.whatsapp_skipped],
-        ["WhatsApp failed", data.whatsapp_failed],
-        ["Analyzer provider", runtime.psychological_analyzer_provider],
-        ["Analyzer model", runtime.psychological_analyzer_model]
-      ];
-      downloadExcelFile(
-        `safe-mind-run-${safeFilePart(data.uid || data.child_user_id)}-${data.start_day || "start"}-${data.end_day || "end"}.xls`,
-        [
-          { title: "Summary", rows: summaryRows },
-          { title: "Daily timeline", rows: timelineExportRows(timelineDays, finalizedByDay) }
-        ]
-      );
-    }
-
-    function timelineExportRows(days, finalizedByDay = {}) {
-      const metricCols = metricDefinitions();
-      const headers = [
-        "Day",
-        "Phase",
-        "Message count",
-        "Deviation",
-        "Max metric streak",
-        "Push decision",
-        "Delivery",
-        "Reason",
-        "Message score history",
-        "Eval message text history",
-        ...metricCols.map((metric) => `Daily ${metric.label}`),
-        ...metricCols.map((metric) => `Baseline ${metric.label}`),
-        ...metricCols.map((metric) => `Delta ${metric.label}`)
-      ];
-      const rows = days.map((day) => {
-        const finalized = finalizedByDay[day.day] || {};
-        return [
-          day.day,
-          day.phase,
-          day.message_count ?? 0,
-          yesNo(day.is_deviation),
-          day.deviations_in_window ?? 0,
-          yesNo(day.should_send_push),
-          finalized.alert_delivery || "",
-          day.reason || "",
-          messageScoreHistoryCell(day.message_scores),
-          messageTextHistoryCell(day.message_scores),
-          ...metricCols.map((metric) => scoreCell(day.scores, metric.key)),
-          ...metricCols.map((metric) => scoreCell(day.baseline_scores, metric.key)),
-          ...metricCols.map((metric) => deltaCell(day.scores, day.baseline_scores, metric.key))
-        ];
-      });
-      return [headers, ...rows];
-    }
-
-    function scoreCell(scores, key) {
-      if (!scores || scores[key] === null || scores[key] === undefined) return "";
-      const value = Number(scores[key]);
-      return Number.isFinite(value) ? Number(value.toFixed(3)) : "";
-    }
-
-    function deltaCell(scores, baselineScores, key) {
-      if (!scores || !baselineScores) return "";
-      const daily = Number(scores[key]);
-      const baseline = Number(baselineScores[key]);
-      if (!Number.isFinite(daily) || !Number.isFinite(baseline)) return "";
-      return Number((daily - baseline).toFixed(3));
-    }
-
-    function messageScoreHistoryCell(messageScores) {
-      if (!Array.isArray(messageScores) || !messageScores.length) return "";
-      return messageScores
-        .map((item, index) => `M${index + 1}: ${formatScoresInline(item.scores)}`)
-        .join("\\n");
-    }
-
-    function messageTextHistoryCell(messageScores) {
-      if (!Array.isArray(messageScores) || !messageScores.length) return "";
-      return messageScores
-        .map((item, index) => item.message_text ? `M${index + 1}: ${item.message_text}` : "")
-        .filter(Boolean)
-        .join("\\n");
-    }
-
-    function yesNo(value) {
-      return value ? "yes" : "no";
-    }
-
-    function safeFilePart(value) {
-      return String(value || "export").replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "export";
     }
 
     function downloadExcelFile(filename, sections) {
@@ -1255,10 +958,11 @@ EVAL_HTML = """
         ),
         h("div", { className: "hint hint-dashboard" },
           h("strong", null, "How to monitor"),
-          "Current test user is synthetic but stored in the real local DB. Choose the user, keep Timeline start empty, and load the last 30 days."
+          "Choose a user or paste a child user ID. Leave Timeline start empty to end the range on their latest conversation day."
         ),
         h(Field, { label: "Known users in local DB" },
           h("select", {
+            id: "known-user",
             value: props.childUserId,
             onChange: (event) => {
               props.setChildUserId(event.target.value);
@@ -1266,11 +970,13 @@ EVAL_HTML = """
             }
           },
             h("option", { value: "" }, "No user selected"),
-            props.knownUsers.map((userId) => h("option", { key: userId, value: userId }, userId))
+            props.knownUsers.map((userId) => h("option", { key: userId, value: userId },
+              props.userLabels?.[userId] || userId))
           )
         ),
         h(Field, { label: "Child user ID" },
           h("input", {
+            id: "uid",
             type: "text",
             value: props.childUserId,
             placeholder: "Paste or select a user ID",
@@ -1302,7 +1008,7 @@ EVAL_HTML = """
     }
 
     function PipelineControls(props) {
-      const promptText = buildDatasetPrompt(props.alertDays);
+      const promptText = props.conversationPrompt;
       const [promptCopied, setPromptCopied] = useState(false);
 
       async function handleCopyPrompt() {
@@ -1315,7 +1021,7 @@ EVAL_HTML = """
         h("div", { className: "section-head" },
           h("div", null,
             h("h2", null, "Dataset Simulation"),
-            h("p", { className: "subtle" }, "Run historical messages through the real monitoring pipeline.")
+            h("p", { className: "subtle" }, "Score synthetic conversations and replay the historical timeline.")
           )
         ),
         h(Field, { label: "Wanted alert days" },
@@ -1328,7 +1034,7 @@ EVAL_HTML = """
         ),
         h("div", { className: "hint" },
           h("strong", null, "Generate a long dataset with AI"),
-          "Copy this prompt into your AI tool, then paste the CSV it returns into Historical dataset. Each run creates a fresh test user."
+          "Copy the prompt, then paste the generated conversations into Historical dataset."
         ),
         h("div", { className: "field" },
           h("label", null, "Prompt to copy"),
@@ -1351,26 +1057,16 @@ EVAL_HTML = """
               h("option", { value: "json" }, "JSON")
             )
           ),
-          h(Field, { label: "Parent phone" },
-            h("input", {
-              type: "text",
-              value: props.parentPhone,
-              placeholder: "+972...",
-              onChange: (event) => props.setParentPhone(event.target.value)
-            })
+          h(Field, { label: "Processing" },
+            h("select", { value: props.mode, onChange: (event) => props.setMode(event.target.value) },
+              h("option", { value: "direct" }, "Luna direct"),
+              h("option", { value: "batch" }, "OpenAI Batch")
+            )
           )
         ),
         h("div", { className: "hint" },
           h("strong", null, "Dataset format"),
-          "CSV columns: timestamp,message. JSON can be an array of objects with timestamp and message."
-        ),
-        h(Field, { label: "External user ID" },
-          h("input", {
-            type: "text",
-            value: props.uid,
-            placeholder: "Optional; generated when empty",
-            onChange: (event) => props.setUid(event.target.value)
-          })
+          "CSV or JSON with timestamp and transcript. One full conversation per record."
         ),
         h(Field, { label: "Historical dataset" },
           h("textarea", {
@@ -1379,20 +1075,22 @@ EVAL_HTML = """
             onChange: (event) => props.setDatasetText(event.target.value)
           })
         ),
-        h("div", { className: "switch-list" },
-          h(Switch, {
-            checked: props.sendAlerts,
-            onChange: props.setSendAlerts,
-            label: "Send WhatsApp alerts for alert days"
+        props.preview && h("p", { className: "subtle", role: "status" }, props.preview),
+        h(Field, { label: "WhatsApp test number", inputId: "eval-test-phone" },
+          h("input", {
+            id: "eval-test-phone", type: "tel", dir: "ltr", placeholder: "+972…",
+            value: props.testPhone, onChange: (event) => props.setTestPhone(event.target.value)
           })
         ),
         h("button", { type: "button", className: "button-run", disabled: props.loadingRun, onClick: props.runEval },
-          props.loadingRun ? "Running..." : "Run Dataset"
-        )
+          props.loadingRun ? "Running..." : props.runLabel || "Run Dataset"
+        ),
+        props.testDelivery,
+        props.recentRuns
       );
     }
 
-    function LoadingState({ title, subtitle, progress }) {
+    function LoadingState({ title, subtitle }) {
       return h("div", { className: "loading-state" },
         h("div", { className: "loading-card" },
           h("div", { className: "signal-loader", "aria-hidden": "true" },
@@ -1401,60 +1099,9 @@ EVAL_HTML = """
             h("div", { className: "signal-loader-dot" })
           ),
           h("div", { className: "loading-title" }, title),
-          h("div", { className: "loading-subtitle" }, subtitle),
-          progress ? h(ProgressPanel, { progress }) : null
+          h("div", { className: "loading-subtitle" }, subtitle)
         )
       );
-    }
-
-    function ProgressPanel({ progress }) {
-      const processed = Number(progress.processed_messages || 0);
-      const total = Number(progress.total_messages || 0);
-      const percent = total > 0 ? Math.max(0, Math.min(100, Math.round((processed / total) * 100))) : 0;
-      return h("div", { className: "progress-panel" },
-        h("div", { className: "progress-meta" },
-          h("span", null, "Messages processed"),
-          h("span", { className: "progress-count" }, `${processed} / ${total}`)
-        ),
-        h("div", { className: "progress-track", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": total, "aria-valuenow": processed },
-          h("div", { className: "progress-fill", style: { width: `${percent}%` } })
-        ),
-        h("div", { className: "progress-meta" },
-          h("span", null, `${percent}% complete`),
-          h("span", null, stageText(progress.stage || progress.status))
-        ),
-        progress.job_id ? h("div", { className: "progress-stage" }, `Job: ${progress.job_id}`) : null
-      );
-    }
-
-    function buildDatasetPrompt(alertDays) {
-      const daysText = String(alertDays || "").trim() || "choose 1-2 monitoring days after the baseline";
-      return [
-        "Create a Safe Mind evaluation CSV dataset.",
-        "",
-        "Output only CSV text, with exactly these columns:",
-        "timestamp,message",
-        "",
-        "Requirements:",
-        "- Use one child/teen voice, realistic short messages, no explanations.",
-        "- Create at least 10 baseline signal days before any alert day.",
-        "- Baseline days should be emotionally normal or mildly positive.",
-        "- A baseline day counts only if it has at least one message.",
-        "- To trigger an alert, create 3 consecutive message days ending on each requested alert day.",
-        "- On every one of those 3 consecutive trigger days, every message must clearly repeat at least these 4 dimensions: loneliness, anxiety/stress, hopelessness, and low self-worth.",
-        "- Use explicit, unmistakable wording for trigger days, such as: I feel completely alone, I cannot calm down, nothing will get better, I feel worthless.",
-        "- Do not make trigger-day messages subtle, mixed, hopeful, or resolved. They must stay consistently concerning across all 3 days.",
-        "- If there is more than one requested alert day, add at least 2 calm recovery message days after the first alert streak before starting the next 3-day alert streak.",
-        "- Keep messages non-graphic and non-instructional.",
-        "- Include 1-3 messages per message day.",
-        "- Use ISO-like timestamps such as 2026-01-03 09:15.",
-        "- Use exactly the requested alert days as the 3rd day of each trigger streak. For example, if 2026-01-17 is requested, make 2026-01-15, 2026-01-16, and 2026-01-17 the 3 consecutive trigger days.",
-        "- Do not create extra severe days during the 10-day baseline.",
-        "",
-        `Requested alert days: ${daysText}`,
-        "",
-        "Make sure the CSV is long enough for Safe Mind: 10 baseline days first, then the exact 3-day streaks needed for the requested alert days, with recovery days between separate alert streaks."
-      ].join("\\n");
     }
 
     async function copyText(value) {
@@ -1465,126 +1112,6 @@ EVAL_HTML = """
       }
     }
 
-    function AlertDashboard({ data }) {
-      if (!data) {
-        return h("div", { className: "empty" }, "Run a dataset or enter a child user ID, then load the dashboard.");
-      }
-      if (!data.days || !data.days.length) {
-        return h("div", { className: "empty" }, "No timeline days.");
-      }
-      const baselineDays = data.days.filter((day) => day.phase === "baseline").length;
-      const monitoringDays = data.days.filter((day) => day.phase === "monitoring").length;
-      const deviationDays = data.days.filter((day) => day.is_deviation).length;
-      const pushDays = data.days.filter((day) => day.should_send_push).length;
-      const latestWithBaseline = [...data.days].reverse().find((day) => day.baseline_scores);
-      const firstPushDay = data.days.find((day) => day.should_send_push);
-
-      return h(React.Fragment, null,
-        h("div", { className: "pill-row" },
-          h(Pill, { label: `${data.start_day} to ${data.end_day}` }),
-          h(Pill, { label: data.child_user_id })
-        ),
-        h("div", { className: "panel-block" },
-          h("div", { className: "hint" },
-            h("strong", null, "What you are seeing"),
-            `Baseline period: ${baselineRangeText(data.days)}. First push in this view: ${firstPushDay ? firstPushDay.day : "none"}. A push means 3 metrics each reached a 3-day deviation streak.`
-          ),
-          h("div", { className: "metric-grid" },
-            h(Metric, { label: "Baseline days", value: baselineDays }),
-            h(Metric, { label: "Monitoring days", value: monitoringDays }),
-            h(Metric, { label: "Deviation days", value: deviationDays }),
-            h(Metric, { label: "Push decisions", value: pushDays })
-          ),
-          h("div", { className: "metric-grid" },
-            h(Metric, { label: "Fixed baseline", value: h(ScoreList, { scores: latestWithBaseline?.baseline_scores }) }),
-            h(Metric, { label: "Latest metrics", value: h(ScoreList, { scores: lastValue(data.days, "scores") }) }),
-            h(Metric, { label: "Latest max metric streak", value: lastValue(data.days, "deviations_in_window") ?? "0" })
-          )
-        ),
-        h(TimelineTable, { key: `${data.child_user_id}-${data.start_day}-${data.end_day}`, days: data.days })
-      );
-    }
-
-    function TimelineTable({ days }) {
-      const [selectedDay, setSelectedDay] = useState(days.find((day) => day.should_send_push) || days.find((day) => day.is_deviation) || days[0]);
-      const selectedKey = selectedDay ? selectedDay.day : null;
-      return h("div", { className: "timeline-wrap" },
-        h("table", null,
-          h("thead", null,
-            h("tr", null,
-              ["Day", "Phase", "Msgs", "Deviation", "Streak", "Push"]
-                .map((head) => h("th", { key: head }, head))
-            )
-          ),
-          h("tbody", null, days.flatMap((day) => {
-            const selected = day.day === selectedKey;
-            const row = h(TimelineRow, {
-              key: `${day.day}-row`,
-              day,
-              selected,
-              onSelect: () => setSelectedDay((current) => current?.day === day.day ? null : day)
-            });
-            if (!selected) return [row];
-            return [
-              row,
-              h("tr", { key: `${day.day}-detail`, className: "detail-row" },
-                h("td", { className: "detail-cell", colSpan: 6 },
-                  h(DayDetailPanel, { day })
-                )
-              )
-            ];
-          }))
-        )
-      );
-    }
-
-    function TimelineRow({ day, selected, onSelect }) {
-      const toneClass = day.should_send_push
-        ? "row-push"
-        : day.is_deviation
-          ? "row-deviation"
-          : day.phase === "baseline"
-            ? "row-baseline"
-            : "";
-      const className = `${toneClass}${selected ? " row-selected" : ""}`.trim();
-      return h("tr", { className, onClick: onSelect, tabIndex: 0, onKeyDown: (event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onSelect();
-        }
-      }},
-        h("td", null, day.day),
-        h("td", null, h(PhaseBadge, { phase: day.phase })),
-        h("td", null, day.message_count),
-        h("td", null, day.is_deviation ? h(Badge, { tone: "warn" }, "yes") : h(Badge, { tone: "ok" }, "no")),
-        h("td", null, day.deviations_in_window),
-        h("td", null, day.should_send_push ? h(Badge, { tone: "alert" }, "send") : h(Badge, { tone: "ok" }, "hold"))
-      );
-    }
-
-    function DayDetailPanel({ day }) {
-      return h("section", { className: "detail-panel" },
-        h("div", { className: "detail-head" },
-          h("h3", null, `Day detail: ${day.day}`),
-          h("div", { className: "pill-row" },
-            h(PhaseBadge, { phase: day.phase }),
-            day.is_deviation ? h(Badge, { tone: "warn" }, "deviation") : h(Badge, { tone: "ok" }, "no deviation"),
-            day.should_send_push ? h(Badge, { tone: "alert" }, "push sent") : h(Badge, { tone: "ok" }, "no push")
-          )
-        ),
-        h("div", { className: "detail-grid" },
-          h(DetailCard, { title: "Daily metrics" }, h(ScoreList, { scores: day.scores })),
-          h(DetailCard, { title: "Baseline metrics" }, h(ScoreList, { scores: day.baseline_scores })),
-          h(DetailCard, { title: "Decision" },
-            h(DecisionSummary, { day })
-          ),
-          h(DetailCard, { title: `Message score history (${messageScoreCount(day)})`, wide: true },
-            h(MessageScoreHistory, { messageScores: day.message_scores })
-          )
-        )
-      );
-    }
-
     function DetailCard({ title, children, wide = false }) {
       return h("div", { className: `detail-card${wide ? " detail-card-wide" : ""}` },
         h("div", { className: "box-title" }, title),
@@ -1592,285 +1119,8 @@ EVAL_HTML = """
       );
     }
 
-    function DatasetResults({ data }) {
-      if (!data) return h("div", { className: "empty" }, "No dataset run yet.");
-      const runtime = data.runtime || {};
-      const finalized = data.finalized_days || [];
-      const timelineDays = data.timeline?.days || [];
-      const finalizedByDay = Object.fromEntries(finalized.map((item) => [item.day, item]));
-      const dryRunAlerts = finalized.filter((item) => item.alert_delivery === "dry_run").length;
-      const baselineDays = timelineDays.filter((day) => day.phase === "baseline").length;
-      const monitoringDays = timelineDays.filter((day) => day.phase === "monitoring").length;
-      const deviationDays = timelineDays.filter((day) => day.is_deviation).length;
-      const pushDays = timelineDays.filter((day) => day.should_send_push).length;
-      const maxStreak = timelineDays.reduce((max, day) => Math.max(max, day.deviations_in_window || 0), 0);
-
-      return h(React.Fragment, null,
-        h("div", { className: "pill-row" },
-          h(Pill, { label: `messages: ${data.count}` }),
-          h(Pill, { label: `child: ${data.child_user_id}` }),
-          h(Pill, { label: `uid: ${data.uid}` }),
-          h(Pill, { label: `${data.start_day} to ${data.end_day}` }),
-          h(Pill, { label: `flagged days: ${deviationDays}` }),
-          h(Pill, { label: `push days: ${pushDays}` }),
-          h(Pill, { label: `dry-run alerts: ${dryRunAlerts}` }),
-          h(Pill, { label: `sent: ${data.whatsapp_sent}` }),
-          h(Pill, { label: `skipped: ${data.whatsapp_skipped}` }),
-          h(Pill, { label: `failed: ${data.whatsapp_failed}` }),
-          h(Pill, { label: `analyzer model: ${runtime.psychological_analyzer_model || runtime.psychological_analyzer_provider || "n/a"}` })
-        ),
-        h("div", { className: "panel-block" },
-          h("div", { className: "hint" },
-            h("strong", null, "Run complete"),
-            pushDays
-              ? "At least one day reached the alert gate. If sending was enabled and a parent phone was provided, delivery appears in the table below."
-              : "No alert was sent. A max streak of 3 is not enough by itself; Safe Mind requires 3 different metrics to each reach a 3-day streak on the same day."
-          ),
-          h("div", { className: "metric-grid" },
-            h(Metric, { label: "Messages processed", value: data.count }),
-            h(Metric, { label: "Baseline days", value: baselineDays }),
-            h(Metric, { label: "Monitoring days", value: monitoringDays }),
-            h(Metric, { label: "Flagged days", value: deviationDays })
-          ),
-          h("div", { className: "metric-grid" },
-            h(Metric, { label: "Max streak", value: maxStreak }),
-            h(Metric, { label: "Push days", value: pushDays }),
-            h(Metric, { label: "Dry-run alerts", value: dryRunAlerts }),
-            h(Metric, { label: "WhatsApp sent", value: data.whatsapp_sent })
-          )
-        ),
-        h(RunTimelineTable, { days: timelineDays, finalizedByDay })
-      );
-    }
-
-    function RunTimelineTable({ days, finalizedByDay }) {
-      const [selectedDay, setSelectedDay] = useState(days.find((day) => day.should_send_push) || days.find((day) => day.is_deviation) || days[0]);
-      const selectedKey = selectedDay ? selectedDay.day : null;
-      return h("div", { className: "timeline-wrap" },
-        h("table", null,
-          h("thead", null,
-            h("tr", null,
-              ["Day", "Phase", "Msgs", "Flag", "Streak", "Push", "Delivery"]
-                .map((head) => h("th", { key: head }, head))
-            )
-          ),
-          h("tbody", null, days.flatMap((day) => {
-            const selected = day.day === selectedKey;
-            const finalizedDay = finalizedByDay[day.day] || {};
-            const delivery = finalizedDay.alert_delivery || "not_needed";
-            const row = h(RunTimelineRow, {
-              key: `${day.day}-row`,
-              day,
-              delivery,
-              selected,
-              onSelect: () => setSelectedDay((current) => current?.day === day.day ? null : day)
-            });
-            if (!selected) return [row];
-            return [
-              row,
-              h("tr", { key: `${day.day}-detail`, className: "detail-row" },
-                h("td", { className: "detail-cell", colSpan: 7 },
-                  h(RunDayDetailPanel, { day, delivery })
-                )
-              )
-            ];
-          }))
-        )
-      );
-    }
-
-    function RunTimelineRow({ day, delivery, selected, onSelect }) {
-      const toneClass = day.should_send_push
-        ? "row-push"
-        : day.is_deviation
-          ? "row-deviation"
-          : day.phase === "baseline"
-            ? "row-baseline"
-            : "";
-      const className = `${toneClass}${selected ? " row-selected" : ""}`.trim();
-      return h("tr", { className, onClick: onSelect, tabIndex: 0, onKeyDown: (event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onSelect();
-        }
-      }},
-        h("td", null, day.day),
-        h("td", null, h(PhaseBadge, { phase: day.phase })),
-        h("td", null, day.message_count ?? 0),
-        h("td", null, day.is_deviation ? h(Badge, { tone: "warn" }, "flag") : h(Badge, { tone: "ok" }, "clear")),
-        h("td", null, day.deviations_in_window ?? 0),
-        h("td", null, day.should_send_push ? h(Badge, { tone: "alert" }, "send") : h(Badge, { tone: "ok" }, "hold")),
-        h("td", null, h(DeliveryBadge, { delivery }))
-      );
-    }
-
-    function RunDayDetailPanel({ day, delivery }) {
-      return h("section", { className: "detail-panel" },
-        h("div", { className: "detail-head" },
-          h("h3", null, `Run detail: ${day.day}`),
-          h("div", { className: "pill-row" },
-            h(PhaseBadge, { phase: day.phase }),
-            day.is_deviation ? h(Badge, { tone: "warn" }, "flagged") : h(Badge, { tone: "ok" }, "clear"),
-            day.should_send_push ? h(Badge, { tone: "alert" }, "push") : h(Badge, { tone: "ok" }, "hold"),
-            h(DeliveryBadge, { delivery })
-          )
-        ),
-        h("div", { className: "detail-grid" },
-          h(DetailCard, { title: "Daily metrics" }, h(ScoreList, { scores: day.scores })),
-          h(DetailCard, { title: "Baseline metrics" }, h(ScoreList, { scores: day.baseline_scores })),
-          h(DetailCard, { title: "Decision" },
-            h(DecisionSummary, { day, delivery })
-          ),
-          h(DetailCard, { title: `Message score history (${messageScoreCount(day)})`, wide: true },
-            h(MessageScoreHistory, { messageScores: day.message_scores })
-          )
-        )
-      );
-    }
-
-    function DeliveryBadge({ delivery }) {
-      if (delivery === "sent") return h(Badge, { tone: "alert" }, "sent");
-      if (delivery === "failed") return h(Badge, { tone: "alert" }, "failed");
-      if (delivery === "skipped") return h(Badge, { tone: "warn" }, "skipped");
-      if (delivery === "dry_run") return h(Badge, { tone: "warn" }, "dry run");
-      return h(Badge, { tone: "ok" }, "not needed");
-    }
-
-    function DecisionSummary({ day }) {
-      return h(MetricChangeList, { scores: day.scores, baselineScores: day.baseline_scores });
-    }
-
-    function MetricChangeList({ scores, baselineScores }) {
-      if (!scores || !baselineScores) {
-        return h("div", { className: "detail-value" }, "No baseline comparison available yet.");
-      }
-      return h("div", { className: "decision-deltas" },
-        decisionMetricDefinitions()
-          .map((metric) => ({
-            ...metric,
-            daily: Number(scores[metric.key]),
-            baseline: Number(baselineScores[metric.key])
-          }))
-          .filter((metric) => (
-            Number.isFinite(metric.daily)
-            && Number.isFinite(metric.baseline)
-            && Math.abs(metric.daily - metric.baseline) >= 0.05
-          ))
-          .map((metric) => {
-            const delta = metric.daily - metric.baseline;
-            return h("div", { key: metric.key, className: "decision-delta-item" },
-              h("span", { className: "decision-delta-name" }, metric.hebrew),
-              h("span", { className: `decision-delta-value ${decisionDeltaClass(metric, delta)}` },
-                `${formatDelta(delta)} מהרגיל`
-              )
-            );
-          })
-      );
-    }
-
-    function Stage({ stage, results }) {
-      const cards = results
-        .map((result, index) => ({ result, index, log: result.logs.find((entry) => entry.stage === stage) }))
-        .filter((item) => item.log);
-      return h("section", { className: "stage" },
-        h("div", { className: "stage-head" },
-          h("h3", null, stageLabels[stage] || stage),
-          h(Pill, { label: `${cards.length} message${cards.length === 1 ? "" : "s"}` })
-        ),
-        h("div", { className: "stage-body" },
-          cards.length
-            ? cards.map((item) => h(StageCard, { key: `${stage}-${item.index}`, stage, item }))
-            : h("div", { className: "empty" }, "No messages reached this stage.")
-        )
-      );
-    }
-
-    function StageCard({ stage, item }) {
-      const { result, index, log } = item;
-      const title = `Message ${index + 1}`;
-      if (stage === "input") {
-        return h(MessageCard, { title, status: result.status },
-          h("div", { className: "message-text" }, log.input.text || "")
-        );
-      }
-      if (stage === "privacy_redaction") {
-        return h(MessageCard, { title, status: privacyStatus(log.output.privacy) },
-          h(LabeledBlock, { title: "Redacted text" }, h("div", { className: "message-text" }, log.output.redacted_text || "")),
-          h(JsonBlock, { title: "Privacy result", value: log.output.privacy })
-        );
-      }
-      if (stage === "psychological_analyzer") {
-        if (log.output.error) return h(ModelErrorCard, { title, status: "model error", output: log.output });
-        return h(MessageCard, { title, status: "analyzed" },
-          h(JsonBlock, { title: "Signal features", value: log.output.signal_features }),
-          h(JsonBlock, { title: "Configured runtime", value: {
-            provider: log.output.configured_provider,
-            model: log.output.configured_model
-          }})
-        );
-      }
-      if (stage === "signal_storage") {
-        const signalRecord = log.output.signal_record || {};
-        return h(MessageCard, { title, status: log.output.stored ? "stored" : "preview" },
-          h(JsonBlock, { title: "Stored analysis", value: log.output.signal_features }),
-          h(JsonBlock, { title: "Storage", value: {
-            stored: log.output.stored,
-            stored_text: log.output.stored_text,
-            signal_id: log.output.signal_id || signalRecord.signal_id,
-            storage_kind: log.output.storage_kind
-          }}),
-          h(JsonBlock, { title: "Alert decision", value: log.output.alert_decision })
-        );
-      }
-      if (stage === "embedding_and_storage") {
-        if (log.output.error) return h(ModelErrorCard, { title, status: "embedding error", output: log.output });
-        const vectorRecord = log.output.vector_record || {};
-        return h(MessageCard, { title, status: log.output.stored ? "stored" : "preview", split: true },
-          h(JsonBlock, { title: "Vector DB", value: {
-            stored: log.output.stored,
-            stored_text: log.output.stored_text,
-            vector_id: log.output.vector_id,
-            vector_json: vectorRecord.vector_json
-          }}),
-          h(JsonBlock, { title: "Metadata", value: vectorRecord.metadata || null }),
-          h(JsonBlock, { title: "Configured runtime", value: {
-            provider: log.output.configured_provider,
-            model: log.output.configured_model
-          }})
-        );
-      }
-      return h(MessageCard, { title, status: result.status }, h(JsonBlock, { title: "Output", value: log.output }));
-    }
-
-    function ModelErrorCard({ title, status, output }) {
-      return h(MessageCard, { title, status },
-        h(JsonBlock, { title: "Configured runtime", value: {
-          provider: output.configured_provider,
-          model: output.configured_model
-        }}),
-        h(JsonBlock, { title: "Error", value: output.error })
-      );
-    }
-
-    function MessageCard({ title, status, split, children }) {
-      return h("article", { className: "message-card" },
-        h("div", { className: "message-card-head" },
-          h("strong", null, title),
-          h(Pill, { label: status })
-        ),
-        h("div", { className: `message-card-body${split ? " split" : ""}` }, children)
-      );
-    }
-
-    function Field({ label, children }) {
-      return h("div", { className: "field" }, h("label", null, label), children);
-    }
-
-    function Switch({ checked, onChange, label }) {
-      return h("label", { className: "switch" },
-        h("input", { type: "checkbox", checked, onChange: (event) => onChange(event.target.checked) }),
-        h("span", null, label)
-      );
+    function Field({ label, inputId, children }) {
+      return h("div", { className: "field" }, h("label", { htmlFor: inputId }, label), children);
     }
 
     function TabButton({ active, tone, onClick, children }) {
@@ -1883,12 +1133,6 @@ EVAL_HTML = """
 
     function Badge({ tone, children }) {
       return h("span", { className: `badge${tone ? ` badge-${tone}` : ""}` }, children);
-    }
-
-    function PhaseBadge({ phase }) {
-      if (phase === "baseline") return h(Badge, { tone: "ok" }, "baseline");
-      if (phase === "monitoring") return h(Badge, { tone: "warn" }, "monitoring");
-      return h(Badge, null, "pre-baseline");
     }
 
     function Metric({ label, value }) {
@@ -1907,36 +1151,6 @@ EVAL_HTML = """
       );
     }
 
-    function MessageScoreHistory({ messageScores }) {
-      const [selectedIndex, setSelectedIndex] = useState(null);
-      if (!Array.isArray(messageScores) || !messageScores.length) {
-        return h("span", { className: "detail-value" }, "No per-message scores stored for this day.");
-      }
-      return h("div", { className: "score-history" },
-        messageScores.map((item, index) => {
-          const isSelected = selectedIndex === index;
-          return h("div", { key: item.event_id || index, className: "score-history-row" },
-            h("button", {
-              type: "button",
-              className: `score-history-label${isSelected ? " score-history-label-active" : ""}`,
-              onClick: () => setSelectedIndex(isSelected ? null : index),
-              title: "Show Eval simulator message text"
-            }, `M${index + 1}`),
-            h(ScoreList, { scores: item.scores }),
-            isSelected
-              ? h("div", { className: "score-history-text" },
-                  item.message_text || "No Eval simulator text stored for this score."
-                )
-              : null
-          );
-        })
-      );
-    }
-
-    function messageScoreCount(day) {
-      return Array.isArray(day?.message_scores) ? day.message_scores.length : 0;
-    }
-
     function metricDefinitions() {
       return [
         { key: "positive_emotion", short: "pos", label: "Positive" },
@@ -1949,112 +1163,11 @@ EVAL_HTML = """
       ];
     }
 
-    function decisionMetricDefinitions() {
-      return [
-        { key: "negative_emotion", hebrew: "רגש שלילי", concerningDirection: 1 },
-        { key: "loneliness", hebrew: "בדידות", concerningDirection: 1 },
-        { key: "anxiety_stress", hebrew: "חרדה/סטרס", concerningDirection: 1 },
-        { key: "hopelessness", hebrew: "חוסר תקווה", concerningDirection: 1 },
-        { key: "self_worth_low", hebrew: "ערך עצמי נמוך", concerningDirection: 1 },
-        { key: "risk", hebrew: "סיכון", concerningDirection: 1 },
-        { key: "positive_emotion", hebrew: "רגש חיובי", concerningDirection: -1 }
-      ];
-    }
-
-    function formatDelta(delta) {
-      if (Math.abs(delta) < 0.05) return "0.0";
-      const rounded = Number(delta.toFixed(1));
-      const formatted = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
-      return `${rounded > 0 ? "+" : ""}${formatted}`;
-    }
-
-    function deltaClass(delta) {
-      if (Math.abs(delta) < 0.05) return "change-flat";
-      return delta > 0 ? "change-up" : "change-down";
-    }
-
-    function decisionDeltaClass(metric, delta) {
-      if (Math.abs(delta) < 0.05) return "change-flat";
-      const concerning = metric.concerningDirection * delta > 0;
-      return concerning ? "change-up" : "change-down";
-    }
-
-    function stageText(stage) {
-      const labels = {
-        queued: "Queued",
-        starting: "Starting",
-        running: "Running",
-        processing_messages: "Analyzing messages",
-        finalizing_days: "Finalizing days",
-        building_timeline: "Building timeline",
-        complete: "Complete",
-        succeeded: "Complete",
-        failed: "Failed"
-      };
-      return labels[stage] || stage || "Running";
-    }
-
-    function LabeledBlock({ title, children }) {
-      return h("div", null, h("div", { className: "box-title" }, title), children);
-    }
-
-    function JsonBlock({ title, value }) {
-      return h(LabeledBlock, { title }, h("pre", null, JSON.stringify(value, null, 2)));
-    }
-
-    function privacyStatus(privacy) {
-      if (!privacy || !privacy.pii_detected) return "clean";
-      return `${privacy.redaction_count} redacted`;
-    }
-
-    function baselineRangeText(days) {
-      const baselineDays = days.filter((day) => day.phase === "baseline");
-      if (!baselineDays.length) return "not visible in current date range";
-      return `${baselineDays[0].day} to ${baselineDays[baselineDays.length - 1].day}`;
-    }
-
-    function formatNumber(value) {
-      if (value === null || value === undefined) return "n/a";
-      return Number(value).toFixed(3);
-    }
-
-    function formatScores(scores) {
-      if (!scores) return "n/a";
-      const labels = {
-        positive_emotion: "pos",
-        negative_emotion: "neg",
-        loneliness: "lonely",
-        anxiety_stress: "stress",
-        hopelessness: "hope",
-        self_worth_low: "worth",
-        risk: "risk"
-      };
-      return Object.entries(labels)
-        .filter(([key]) => scores[key] !== undefined && scores[key] !== null)
-        .map(([key, label]) => `${label}: ${Number(scores[key]).toFixed(1)}`)
-        .join(" | ");
-    }
-
-    function formatScoresInline(scores) {
-      if (!scores) return "n/a";
-      return metricDefinitions()
-        .filter((metric) => scores[metric.key] !== undefined && scores[metric.key] !== null)
-        .map((metric) => `${metric.short}-${Number(scores[metric.key]).toFixed(1)}`)
-        .join(", ");
-    }
-
-    function formatSigned(value) {
-      if (value === null || value === undefined) return "n/a";
-      const number = Number(value);
-      return `${number >= 0 ? "+" : ""}${number.toFixed(3)}`;
-    }
-
-    function lastValue(days, key) {
-      const item = [...days].reverse().find((day) => day[key] !== null && day[key] !== undefined);
-      return item ? item[key] : null;
-    }
-
-    ReactDOM.createRoot(document.getElementById("root")).render(h(App));
+    const EvalApp = window.createConversationEval({
+      React, h, EvalShell, PipelineControls, DashboardControls, LoadingState, Badge, Pill, Metric,
+      DetailCard, ScoreList, Field, downloadExcelFile, metricDefinitions
+    });
+    ReactDOM.createRoot(document.getElementById("root")).render(h(EvalApp));
   </script>
 </body>
 </html>

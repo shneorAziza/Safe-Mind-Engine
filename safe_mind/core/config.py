@@ -4,6 +4,8 @@ from typing import Literal
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+LUNA_CONTEXT_TOKENS = 1_050_000
+
 
 class Settings(BaseSettings):
     env: str = Field(default="local", alias="SAFE_MIND_ENV")
@@ -47,10 +49,20 @@ class Settings(BaseSettings):
     mongodb_uri: str | None = Field(default=None, alias="SAFE_MIND_MONGODB_URI")
     mongodb_database: str = Field(default="safe_mind", alias="SAFE_MIND_MONGODB_DATABASE")
     pipeline_version: str = Field(default="v1", alias="SAFE_MIND_PIPELINE_VERSION")
+    conversation_mode: Literal["legacy", "batch", "direct"] = Field(
+        default="legacy", alias="SAFE_MIND_CONVERSATION_MODE",
+    )
+    conversation_daily_limit: int = Field(default=50, ge=1, alias="SAFE_MIND_CONVERSATION_DAILY_LIMIT")
+    conversation_app_grouping: bool = Field(default=False, alias="SAFE_MIND_CONVERSATION_APP_GROUPING")
+    conversation_app_context_tokens: int = Field(
+        default=LUNA_CONTEXT_TOKENS, ge=8192, le=LUNA_CONTEXT_TOKENS,
+        alias="SAFE_MIND_CONVERSATION_APP_CONTEXT_TOKENS",
+    )
     persist_signals: bool = Field(default=True, alias="SAFE_MIND_PERSIST_SIGNALS")
     enable_eval_ui: bool = Field(default=True, alias="SAFE_MIND_ENABLE_EVAL_UI")
     eval_auth_username: str = Field(default="safemind", alias="SAFE_MIND_EVAL_AUTH_USERNAME")
     eval_auth_password: str | None = Field(default=None, alias="SAFE_MIND_EVAL_AUTH_PASSWORD")
+    phone_allowlist_enabled: bool = Field(default=False, alias="SAFE_MIND_PHONE_ALLOWLIST_ENABLED")
     integration_api_token: str | None = Field(default=None, alias="SAFE_MIND_INTEGRATION_API_TOKEN")
     parent_contact_url_template: str | None = Field(default=None, alias="SAFE_MIND_PARENT_CONTACT_URL_TEMPLATE")
     parent_contact_token: str | None = Field(default=None, alias="SAFE_MIND_PARENT_CONTACT_TOKEN")
@@ -58,6 +70,9 @@ class Settings(BaseSettings):
     whatsapp_phone_number_id: str | None = Field(default=None, alias="SAFE_MIND_WHATSAPP_PHONE_NUMBER_ID")
     whatsapp_template_name: str | None = Field(default=None, alias="SAFE_MIND_WHATSAPP_TEMPLATE_NAME")
     whatsapp_template_language: str = Field(default="he", alias="SAFE_MIND_WHATSAPP_TEMPLATE_LANGUAGE")
+    whatsapp_app_offline_template_name: str | None = Field(
+        default=None, alias="SAFE_MIND_WHATSAPP_APP_OFFLINE_TEMPLATE_NAME",
+    )
     whatsapp_verification_template_name: str | None = Field(
         default="safe_mind_auth_code",
         alias="SAFE_MIND_WHATSAPP_VERIFICATION_TEMPLATE_NAME",
@@ -87,6 +102,7 @@ class Settings(BaseSettings):
             self.emotional_filter_provider == "openai"
             or self.psychological_analyzer_provider == "openai"
             or self.enable_embeddings
+            or self.conversation_mode != "legacy"
         ) and not self.openai_api_key:
             errors.append("OPENAI_API_KEY is required when production uses OpenAI models or embeddings.")
         if self.enable_eval_ui and not self.eval_auth_password:
@@ -108,6 +124,12 @@ def validate_production_settings() -> None:
     errors = settings.production_config_errors()
     if errors:
         raise RuntimeError("Invalid production configuration: " + " ".join(errors))
+    if settings.conversation_mode != "legacy" and (
+        settings.signal_store_provider != "mongodb" or not settings.openai_api_key
+    ):
+        raise RuntimeError("Conversation processing requires MongoDB and OPENAI_API_KEY.")
+    if settings.phone_allowlist_enabled and settings.signal_store_provider != "mongodb":
+        raise RuntimeError("App phone allowlist enforcement requires MongoDB.")
 
 
 @lru_cache

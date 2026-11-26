@@ -28,19 +28,17 @@ def test_eval_page_loads() -> None:
     assert "Safe Mind Pipeline Eval" in response.text
     assert "Alert Dashboard" in response.text
     assert "Known users in local DB" in response.text
-    assert "Current test user is synthetic but stored in the real local DB" in response.text
+    assert "latest conversation day" in response.text
     assert "Dataset Simulation" in response.text
-    assert "CSV columns: timestamp,message" in response.text
+    assert "timestamp and transcript" in response.text
     assert "Dataset simulation for historical monitoring" in response.text
     assert "Export Excel" in response.text
-    assert "Eval message text history" in response.text
-    assert "messageTextHistoryCell" in response.text
+    assert "Message Archive" not in response.text
+    assert client.get("/eval/legacy").status_code == 404
     assert "excelCellHtml" in response.text
     assert "mso-data-placement:same-cell" in response.text
     assert "Wanted alert days" in response.text
     assert "prompt-copy-btn" in response.text
-    assert "Each run creates a fresh test user" in response.text
-    assert "child_user_id: null" in response.text
     assert "local internal tool" not in response.text
     assert "React dashboard" not in response.text
     assert "Request embedding preview" not in response.text

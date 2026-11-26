@@ -37,10 +37,132 @@ Do not commit filled secret values.
 - `ecs-task-definition.finalizer.json`: one-shot daily finalization task definition.
 - `lambda-api-function.template.json`: Lambda API function template.
 - `lambda-finalizer-function.template.json`: Lambda finalizer function template.
+- `conversation-worker.yaml`: conversation Lambda worker and its EventBridge schedule.
+- `app-ping-worker.yaml`: app availability Lambda worker and its EventBridge schedule.
 
-## Daily Finalizer
+## Lambda release candidate
 
-The finalizer task runs:
+Build and verify the image locally before publishing it:
+
+```powershell
+docker buildx build --load --platform linux/amd64 --provenance=false -f Dockerfile.lambda -t safe-mind-api:release-candidate .
+docker run --rm --entrypoint python safe-mind-api:release-candidate -c "from importlib import import_module; assert all(callable(import_module(f'safe_mind.{name}').handler) for name in ('lambda_handler', 'lambda_conversations', 'lambda_app_ping', 'lambda_finalizer'))"
+```
+
+Record the current API image digest and configuration before the rollout. Use an
+immutable image digest for the API and both new workers. Keep existing Lambda environment
+variables when adding the Batch settings. The public gateway forwards requests to
+FastAPI. Internal callers of `POST /v1/ingest/messages` in production must send the
+existing server-side integration bearer token.
+
+## Parent-phone access rollout
+
+For the first public release, preseed the approved numbers and enable
+`SAFE_MIND_PHONE_ALLOWLIST_ENABLED=true` before public cutover. Keep API
+Gateway on the currently deployed immutable Lambda version via a production
+alias while preparing the candidate. Scope permission for the qualified
+alias to the existing HTTP API. Test the old public path after pinning it.
+
+Publish the candidate with enforcement already enabled and the same MongoDB
+replica set and existing API credentials. Through a direct Lambda invocation
+of the candidate version, call the Basic Auth-protected **App Access** API
+to add the manually approved numbers. Use the production database and check
+that the normalized set matches the approved list exactly. Keep numbers and
+credentials out of the repository, command history, and logs. Confirm
+unapproved registration returns `403` before OTP delivery. Only then move
+the production alias to the verified candidate.
+
+After cutover, confirm approved registration works, unapproved registration
+returns `403`, and unapproved existing tokens return `401`. In **App
+Access**, run **Revoke unapproved devices** to invalidate those tokens in
+MongoDB and reset their availability monitoring. Previously accepted work
+can still finish. A rollback to a version without App Access would reopen
+registration unless access is separately blocked. Disabling enforcement
+does not restore revoked tokens.
+
+## Conversation Batch rollout
+
+Use `conversation-worker.yaml` for the separate worker. It starts with the
+schedule and WhatsApp delivery disabled. The API and worker use the same ECR
+image digest, MongoDB replica set database, and OpenAI project. The API default
+`SAFE_MIND_CONVERSATION_MODE=legacy` is the rollout switch. Set
+`SAFE_MIND_CONVERSATION_DAILY_LIMIT=50` on the API or use the default.
+The Android adapter starts disabled. Set
+`SAFE_MIND_CONVERSATION_APP_GROUPING=true` only for the intended rollout.
+`SAFE_MIND_CONVERSATION_APP_CONTEXT_TOKENS` defaults to the
+[published Luna context window](https://developers.openai.com/api/docs/models/gpt-6-luna)
+of 1,050,000. The adapter reserves space for request instructions, schema,
+output, and framing and uses a conservative UTF-8 input bound.
+
+1. Deploy the worker stack with `CAPABILITY_IAM`, its execution role ARN,
+   image digest, and Secrets Manager references. Prepare the MongoDB URI and OpenAI
+   key secrets first, and grant the stack deployment identity permission to resolve
+   them. Use the environment's actual secret names if they differ from the template
+   defaults. Prepare the WhatsApp secrets before enabling delivery. Keep `SendAlerts=false`.
+2. Enable the five-minute schedule and configure `SAFE_MIND_CONVERSATION_MODE=batch`
+   on a staging API with an isolated MongoDB database and synthetic app users.
+   Verify the original auth/ingest contract, status lookup, `429`, and the protected
+   conversation report at `/eval`. Confirm Batch input/output/error file
+   deletion in the provider project and the absence of transcripts in MongoDB.
+   Before enabling Android grouping, verify in both Batch and Direct with
+   synthetic Hebrew and English captures. Include a single unit over 10,000
+   characters, a payload that exercises the configured split threshold,
+   and compare provider-reported token counts and costs with Eval estimates.
+   Confirm API Gateway latency and payload limits, replay a partly overlapping
+   Android request, and verify that quota skips clear the Android queue and
+   leave an incomplete day.
+3. Before enabling production, run equivalent synthetic Hebrew and English
+   transcripts through the previous analyzer per message and the new analyzer
+   once per conversation. Compare provider-reported token cost and alert outcomes
+   over at least 10 calm baseline days and a 3-day sustained deviation. Require
+   at least 30% lower model cost with the expected alerts and no false alarms.
+   Confirm account access to Luna Batch and review provider retention and
+   eligibility before processing real conversations.
+4. Enable Batch on the intended API after the staging gates pass. Enable
+   `SendAlerts` separately when delivery is ready. Track worker summaries in
+   CloudWatch, especially `poll_errors`, `oldest_job_seconds`, `incomplete`,
+   and `whatsapp_review`. A WhatsApp send with an uncertain result is held for
+   manual review instead of automatically retried.
+5. To stop new Batch uploads without restarting calibration, change the API to
+   `SAFE_MIND_CONVERSATION_MODE=direct` and leave the worker running until all
+   earlier Batch results and file deletions are complete. Direct mode uses the
+   same Luna request and score history.
+
+If the API image itself must be rolled back, restore the previous digest and its
+compatible environment. Keep the conversation worker available for any jobs and
+file cleanup still pending from this release.
+
+## App availability alerts
+
+Deploy the API image that exposes `POST /v1/app/ping`. Use that digest for
+`app-ping-worker.yaml`. Deploy the worker stack with `CAPABILITY_IAM`, the
+execution role ARN, MongoDB URI secret, matching database name, and WhatsApp
+sender secret references. The schedule defaults to `DISABLED`. This stack can
+run independently of conversation processing.
+
+Create and obtain approval for the static Hebrew WhatsApp template
+`safe_mind_app_offline` in WhatsApp Manager, or configure the stack with the
+approved template name and language. Suggested body:
+
+> שלום, לא התקבל עדכון מאפליקציית SafeMind במכשיר הילד/ה ב־24 השעות האחרונות. מומלץ לבדוק שהאפליקציה פועלת ושהמכשיר מחובר לאינטרנט.
+
+In an isolated staging database, register a synthetic device with an authorized
+test destination. Send a ping and check that the worker skips it while fresh.
+Backdate its `last_app_ping_at` to at least 24 hours ago, invoke the worker, and
+verify a WhatsApp message and the `accepted` state. Invoke again to check for
+duplicates, then send a new ping to verify recovery. Manual Lambda invocations
+can send real WhatsApp messages even when the schedule is disabled.
+
+Enable the five-minute schedule with `ScheduleState=ENABLED` after staging
+verification. The worker handles up to 10 outages per run, oldest first. Monitor
+Lambda errors and the `app_ping_worker` review count in CloudWatch. MongoDB
+records for the current outage in `app_ping_alert_status=review` require manual
+follow-up. Disable the schedule to pause delivery while the API continues to
+record check-ins.
+
+## Legacy daily finalizer
+
+For the legacy message path, the finalizer task runs:
 
 ```text
 python scripts/finalize_previous_day.py --send-alerts

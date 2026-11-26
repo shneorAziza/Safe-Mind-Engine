@@ -167,7 +167,7 @@ POST /v1/auth/start
 {
   "deviceId": "device-unique-id-from-client",
   "name": "Parent Or Child Name",
-  "phoneNumber": "+972584853770"
+  "phoneNumber": "+972500000001"
 }
 ```
 
@@ -190,7 +190,7 @@ POST /v1/auth/verify
 ```json
 {
   "challengeId": "5c7b0d66-4fd4-4fa4-9fd5-4ff1f0031d0c",
-  "phoneNumber": "+972584853770",
+  "phoneNumber": "+972500000001",
   "code": "123456"
 }
 ```
@@ -203,7 +203,7 @@ The response returns the permanent token used by the frontend:
   "deviceId": "c371f115-e27a-53b2-81fb-51fd608cca70",
   "externalDeviceId": "device-unique-id-from-client",
   "name": "Parent Or Child Name",
-  "phoneNumber": "+972584853770",
+  "phoneNumber": "+972500000001",
   "token": "permanent-token-value"
 }
 ```
@@ -292,6 +292,8 @@ See [docs/frontend-api-contract.md](docs/frontend-api-contract.md) for the full 
 POST /v1/ingest/messages
 ```
 
+In production, backend callers must send `Authorization: Bearer <SAFE_MIND_INTEGRATION_API_TOKEN>`.
+
 Example body:
 
 ```json
@@ -309,85 +311,18 @@ Example body:
 
 ## Eval Dashboard
 
-`GET /eval` opens the internal dashboard.
+Open the internal dashboard at `http://127.0.0.1:8000/eval` to inspect
+conversation status, daily scores, baseline, alert decisions, token usage,
+and estimated cost. Select a known user or paste a child user ID.
+The latest day appears first, with a drill-down to individual conversations.
 
-Use it to:
+Dataset Simulation accepts synthetic CSV or JSON with `timestamp,transcript`.
+Choose Luna direct or OpenAI Batch. The simulation builds a historical timeline
+and keeps test alert delivery separate from the scoring run.
 
-- run large historical message datasets through the live pipeline,
-- persist synthetic users into the configured signal store,
-- list known users,
-- inspect alert timelines,
-- verify baseline days, flagged days, alert days, and reasons.
-
-This dashboard is internal only. The AWS Lambda API template enables it with `SAFE_MIND_ENABLE_EVAL_UI=true` for the team, and production requires HTTP Basic Auth through `SAFE_MIND_EVAL_AUTH_USERNAME` and `SAFE_MIND_EVAL_AUTH_PASSWORD`. If the auth password is missing, production fails closed.
-
-Before using Eval with the production-equivalent MongoDB path, verify the configured store works:
-
-```powershell
-.\.venv\Scripts\python.exe scripts\check_mongodb_connection.py
-```
-
-Open the UI:
-
-```text
-http://127.0.0.1:8000/eval
-```
-
-### Large Dataset Evaluation
-
-Use the **Dataset Simulation** panel for team evaluation. The UI accepts CSV or JSON, creates a fresh synthetic child user for each run, persists every message through the configured pipeline, finalizes every message day, and then shows the alert dashboard for that user.
-
-The React Eval UI also includes a copyable AI prompt for generating long CSV datasets, requested alert-day input, WhatsApp-send controls, loading states, compact clickable run-result rows with expandable day details, and per-message score history inside each day detail panel.
-
-Recommended CSV shape:
-
-```csv
-timestamp,message
-2026-01-01 20:00,"I felt calm today and talked with friends."
-2026-01-02 20:00,"School was normal and I felt supported."
-```
-
-Required columns:
-
-- `timestamp` - ISO-like date/time, for example `2026-01-17 22:00`.
-- `message` - the message text to analyze.
-
-Optional accepted aliases:
-
-- timestamp: `timestamp`, `occurred_at`, `datetime`, or `date`
-- message: `message`, `text`, or `content`
-- optional columns: `source_app`, `locale`
-
-Eval fields:
-
-- `Format` - choose `CSV` or `JSON`.
-- `Parent phone` - phone number that should receive WhatsApp alerts, for example `+972501234567`.
-- `External user ID` - optional stable external ID. Leave empty to generate one.
-- `Historical dataset` - paste the full CSV/JSON dataset.
-- `Send WhatsApp alerts for alert days` - off means dry-run decisions only; on means the UI attempts real WhatsApp delivery for days where the engine decides `should_send_push=true`.
-
-Alert logic to remember:
-
-- The first 10 signal days are baseline calibration days.
-- A day is flagged when metric scores deviate enough from the user's own baseline.
-- A parent alert is created only when at least **3 different metrics** each have a **3-day consecutive deviation streak** on the same finalized day.
-- To intentionally trigger alerts in Eval data, repeat the same concerning dimensions for 3 consecutive days. Good target dimensions are loneliness, anxiety/stress, hopelessness, and low self-worth.
-
-Example 3-day alert-triggering pattern:
-
-```csv
-timestamp,message
-2026-01-17 22:00,"I feel extremely lonely, very anxious, hopeless, and worthless."
-2026-01-18 22:00,"The same feelings are still here: loneliness, intense anxiety, hopelessness, and low self-worth."
-2026-01-19 22:00,"For the third day I feel deeply lonely, highly anxious, hopeless, and worthless."
-```
-
-To get two alerts in one 40-day dataset, create:
-
-- calm baseline days for days 1-10,
-- a repeated 3-day concerning streak on days 17-19,
-- a calmer gap,
-- another repeated 3-day concerning streak on days 24-26.
+MongoDB-backed Eval requires HTTP Basic Auth through
+`SAFE_MIND_EVAL_AUTH_USERNAME` and `SAFE_MIND_EVAL_AUTH_PASSWORD`.
+See [the Eval guide](docs/eval-ui.md) for details.
 
 ## Daily Finalization
 
@@ -527,36 +462,17 @@ Important: pushing a new `latest` image to ECR is not enough by itself. Always
 run `aws lambda update-function-code` so the production Lambda refreshes to the
 new image.
 
-### Latest Local Verification
-
-As of 2026-07-16, the local code includes per-message numeric score history in
-daily signal records and the Eval day detail view. Local verification after the
-latest changes: `74 passed`.
-
-The 2026-07-19 Eval simulator message-text and Excel export changes were
-deployed to the production `safe-mind-api` Lambda with image digest
-`sha256:887734e5eb614cff23473525127dd83d0c4c73bf8f988b8b970775964fae77af`.
-Post-deploy public health checks and authenticated Eval UI verification passed.
-
-The Android frontend should use `/v1/auth/start`, `/v1/auth/verify`, and then
-the returned per-user token for `/v1/me` and `/v1/app/messages`. Do not put
-`SAFE_MIND_INTEGRATION_API_TOKEN` in the Android app; it is only for the
-legacy/internal backend integration endpoint `/v1/integrations/next/messages`.
-
-The repo is prepared for both AWS Lambda container deployment and ECS/Fargate.
-If Lambda is required, use `Dockerfile.lambda`, `safe_mind/lambda_handler.py`,
-and `safe_mind/lambda_finalizer.py`.
+See [the current project status](docs/production-readiness.md) for local
+verification, deployment state and release blockers. For the conversation and
+Eval release, follow [the AWS runbook](deploy/aws/README.md).
 
 ## Important Docs
 
 Start here:
 
-- [docs/AI_AGENT_CONTEXT.md](docs/AI_AGENT_CONTEXT.md)
-- [docs/production-readiness.md](docs/production-readiness.md)
-
-That file is the main architecture and project-state document for a new developer or AI agent.
-
-Other files in `docs/` are secondary references and may be useful for deeper context, but `AI_AGENT_CONTEXT.md` is the document to trust first.
+- [AGENTS.md](AGENTS.md) defines the start and end of each session.
+- [docs/AI_AGENT_CONTEXT.md](docs/AI_AGENT_CONTEXT.md) defines architecture and working rules.
+- [docs/production-readiness.md](docs/production-readiness.md) records current project status.
 
 ## Privacy Rules
 

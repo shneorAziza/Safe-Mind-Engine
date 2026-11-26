@@ -1,0 +1,104 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Poll SafeMind conversation batches and finalize closed UTC days
+Parameters:
+  ImageUri:
+    Type: String
+    Description: ECR image URI pinned to the same digest as the API
+  WorkerRoleArn:
+    Type: String
+    Description: Lambda execution role with CloudWatch Logs permissions
+  MongoUriSecret:
+    Type: String
+    Default: safe-mind/prod/mongodb-uri
+  OpenAIKeySecret:
+    Type: String
+    Default: safe-mind/prod/openai-api-key
+  MongoDatabase:
+    Type: String
+    Default: safe_mind
+  ScheduleState:
+    Type: String
+    Default: DISABLED
+    AllowedValues: [ENABLED, DISABLED]
+  SendAlerts:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  WhatsAppAccessTokenSecret:
+    Type: String
+    Default: safe-mind/prod/whatsapp-access-token
+  WhatsAppPhoneNumberIdSecret:
+    Type: String
+    Default: safe-mind/prod/whatsapp-phone-number-id
+  WhatsAppTemplateName:
+    Type: String
+    Default: safe_mind_parent_alert
+Conditions:
+  AlertsEnabled: !Equals [!Ref SendAlerts, 'true']
+Resources:
+  ConversationWorker:
+    Type: AWS::Lambda::Function
+    Properties:
+      PackageType: Image
+      Code:
+        ImageUri: !Ref ImageUri
+      ImageConfig:
+        Command: [safe_mind.lambda_conversations.handler]
+      Role: !Ref WorkerRoleArn
+      MemorySize: 512
+      Timeout: 290
+      ReservedConcurrentExecutions: 1
+      Environment:
+        Variables:
+          SAFE_MIND_ENV: production
+          SAFE_MIND_SIGNAL_STORE_PROVIDER: mongodb
+          SAFE_MIND_MONGODB_DATABASE: !Ref MongoDatabase
+          SAFE_MIND_MONGODB_URI: !Sub '{{resolve:secretsmanager:${MongoUriSecret}:SecretString}}'
+          OPENAI_API_KEY: !Sub '{{resolve:secretsmanager:${OpenAIKeySecret}:SecretString}}'
+          SAFE_MIND_WHATSAPP_ACCESS_TOKEN: !If
+            - AlertsEnabled
+            - !Sub '{{resolve:secretsmanager:${WhatsAppAccessTokenSecret}:SecretString}}'
+            - !Ref AWS::NoValue
+          SAFE_MIND_WHATSAPP_PHONE_NUMBER_ID: !If
+            - AlertsEnabled
+            - !Sub '{{resolve:secretsmanager:${WhatsAppPhoneNumberIdSecret}:SecretString}}'
+            - !Ref AWS::NoValue
+          SAFE_MIND_WHATSAPP_TEMPLATE_NAME: !Ref WhatsAppTemplateName
+  ScheduleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: InvokeConversationWorker
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt ConversationWorker.Arn
+  ConversationSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      State: !Ref ScheduleState
+      ScheduleExpression: rate(5 minutes)
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      Target:
+        Arn: !GetAtt ConversationWorker.Arn
+        RoleArn: !GetAtt ScheduleRole.Arn
+        Input: !Sub '{"send_alerts": ${SendAlerts}}'
+        RetryPolicy:
+          MaximumEventAgeInSeconds: 300
+          MaximumRetryAttempts: 1
+Outputs:
+  WorkerName:
+    Value: !Ref ConversationWorker

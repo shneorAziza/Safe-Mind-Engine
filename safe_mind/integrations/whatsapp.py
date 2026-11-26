@@ -29,11 +29,38 @@ def send_parent_whatsapp_alert(
     template_language: str | None = None,
     graph_api_version: str | None = None,
 ) -> WhatsAppSendResult:
+    return _send_whatsapp_template(
+        to=contact.parent_phone,
+        decision=decision,
+        access_token=access_token,
+        phone_number_id=phone_number_id,
+        template_name=template_name if template_name is not None else settings.whatsapp_template_name,
+        template_language=template_language,
+        graph_api_version=graph_api_version,
+    )
+
+
+def send_app_offline_whatsapp_alert(parent_phone: str) -> WhatsAppSendResult:
+    return _send_whatsapp_template(
+        to=parent_phone,
+        template_name=settings.whatsapp_app_offline_template_name,
+    )
+
+
+def _send_whatsapp_template(
+    *,
+    to: str,
+    template_name: str | None,
+    decision: ParentAlertDecision | None = None,
+    access_token: str | None = None,
+    phone_number_id: str | None = None,
+    template_language: str | None = None,
+    graph_api_version: str | None = None,
+) -> WhatsAppSendResult:
     resolved_token = access_token if access_token is not None else settings.whatsapp_access_token
     resolved_phone_number_id = (
         phone_number_id if phone_number_id is not None else settings.whatsapp_phone_number_id
     )
-    resolved_template_name = template_name if template_name is not None else settings.whatsapp_template_name
     resolved_language = template_language if template_language is not None else settings.whatsapp_template_language
     resolved_version = graph_api_version if graph_api_version is not None else settings.whatsapp_graph_api_version
 
@@ -42,7 +69,7 @@ def send_parent_whatsapp_alert(
         for name, value in (
             ("whatsapp_access_token", resolved_token),
             ("whatsapp_phone_number_id", resolved_phone_number_id),
-            ("whatsapp_template_name", resolved_template_name),
+            ("whatsapp_template_name", template_name),
         )
         if not value
     ]
@@ -51,8 +78,8 @@ def send_parent_whatsapp_alert(
         return WhatsAppSendResult(sent=False, skipped=True, error="missing_config:" + ",".join(missing))
 
     payload = _template_payload(
-        to=contact.parent_phone,
-        template_name=str(resolved_template_name),
+        to=to,
+        template_name=str(template_name),
         template_language=str(resolved_language),
         decision=decision,
     )
@@ -81,7 +108,8 @@ def send_parent_whatsapp_alert(
             if isinstance(meta_error, dict):
                 message = meta_error.get("message")
                 code = meta_error.get("code")
-                details = meta_error.get("error_data", {}).get("details")
+                error_data = meta_error.get("error_data")
+                details = error_data.get("details") if isinstance(error_data, dict) else None
                 error_parts = [str(part) for part in (message, code, details) if part]
                 if error_parts:
                     error = " | ".join(error_parts)
@@ -89,7 +117,7 @@ def send_parent_whatsapp_alert(
             pass
         metrics.increment("whatsapp_alert.failed")
         return WhatsAppSendResult(sent=False, status_code=exc.code, error=error)
-    except (URLError, TimeoutError, json.JSONDecodeError) as exc:
+    except (URLError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         metrics.increment("whatsapp_alert.failed")
         return WhatsAppSendResult(sent=False, error=str(exc))
 
@@ -101,7 +129,11 @@ def send_parent_whatsapp_alert(
     message_id = None
     if isinstance(messages, list) and messages and isinstance(messages[0], dict):
         raw_id = messages[0].get("id")
-        message_id = raw_id if isinstance(raw_id, str) else None
+        message_id = raw_id if isinstance(raw_id, str) and raw_id.strip() else None
+
+    if message_id is None:
+        metrics.increment("whatsapp_alert.failed")
+        return WhatsAppSendResult(sent=False, status_code=status_code, error="missing_message_id")
 
     metrics.increment("whatsapp_alert.sent")
     return WhatsAppSendResult(sent=True, status_code=status_code, message_id=message_id)
@@ -112,9 +144,9 @@ def _template_payload(
     to: str,
     template_name: str,
     template_language: str,
-    decision: ParentAlertDecision,
+    decision: ParentAlertDecision | None,
 ) -> dict[str, Any]:
-    components = _template_components(decision)
+    components = _template_components(decision) if decision is not None else []
     template: dict[str, Any] = {
         "name": template_name,
         "language": {"code": template_language},

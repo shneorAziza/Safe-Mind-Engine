@@ -7,16 +7,23 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from safe_mind.analysis.android_transcripts import CapturedTurn
+from safe_mind.analysis.conversations import run_direct, submit_batch, transcript_byte_budget
+from safe_mind.api.app_access import get_app_access
 from safe_mind.core.config import settings
 from safe_mind.integrations.sms_verification import send_verification_code
 from safe_mind.pipeline import process_message
 from safe_mind.schemas.ingestion import (
+    AndroidMessageAck,
+    AndroidMessagesResponse,
     AppAcceptedMessage,
     AppMessagesResponse,
     IngestMessageRequest,
     StoredSignalAck,
 )
-from safe_mind.storage.factory import SignalStore, get_signal_store
+from safe_mind.storage.factory import get_signal_store
+from safe_mind.storage.app_access import normalize_access_phone
+from safe_mind.storage.conversations import ConversationQuotaExceeded, get_conversation_store
 from safe_mind.storage.models import AppUser
 
 router = APIRouter(prefix="/v1", tags=["app-auth"])
@@ -64,6 +71,10 @@ class UpdateNameRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
 
 
+class AppPingRequest(BaseModel):
+    device_id: str = Field(alias="deviceId", min_length=1, max_length=200)
+
+
 class AppMessageItem(BaseModel):
     message_id: str | None = Field(default=None, alias="messageId", max_length=200)
     event_id: UUID | None = Field(default=None, alias="eventId")
@@ -76,6 +87,7 @@ class AppMessageItem(BaseModel):
     source_app: str | None = Field(default=None, alias="sourceApp", max_length=120)
     text: str = Field(min_length=1, max_length=10000)
     locale: str | None = Field(default=None, max_length=16)
+    sender: str | None = None
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -112,8 +124,12 @@ def require_app_user(authorization: str | None = Header(default=None)) -> AppUse
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="App authentication required.",
         )
-    user = get_signal_store().get_app_user_by_token_hash(_hash_secret(token))
-    if user is None:
+    store = get_signal_store()
+    user = store.get_app_user_by_token_hash(_hash_secret(token))
+    if user is None or (
+        settings.phone_allowlist_enabled
+        and get_app_access(store).approval(normalize_access_phone(user.parent_phone)) is None
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid app token.",
@@ -125,14 +141,29 @@ def require_app_user(authorization: str | None = Header(default=None)) -> AppUse
 def start_auth(payload: StartAuthRequest) -> StartAuthResponse:
     store = get_signal_store()
     store.initialize()
+    phone_number = _normalize_phone(payload.phone_number)
+    access = get_app_access(store) if settings.phone_allowlist_enabled else None
+    approval = None
+    identity = None
+    destination = phone_number
+    if access is not None:
+        canonical = normalize_access_phone(payload.phone_number)
+        approval = access.approval(canonical)
+        if canonical is None or approval is None:
+            raise _app_access_denied()
+        identity = access.existing_identity(canonical, payload.device_id, phone_number)
+        destination = phone_number = canonical
+
     code = _verification_code()
     challenge_id = str(uuid4())
-    phone_number = _normalize_phone(payload.phone_number)
-    child_user_id = _stable_uuid("app-user", phone_number, payload.device_id)
-    device_id = _stable_uuid("app-device", phone_number, payload.device_id)
+    if identity is None:
+        child_user_id = _stable_uuid("app-user", phone_number, payload.device_id)
+        device_id = _stable_uuid("app-device", phone_number, payload.device_id)
+    else:
+        child_user_id, device_id, phone_number = identity
     expires_at = datetime.now(UTC) + timedelta(minutes=10)
 
-    send_result = send_verification_code(phone_number=phone_number, code=code)
+    send_result = send_verification_code(phone_number=destination, code=code)
     if not send_result.sent:
         detail = "Verification code delivery failed."
         if send_result.error:
@@ -142,7 +173,7 @@ def start_auth(payload: StartAuthRequest) -> StartAuthResponse:
             detail=detail,
         )
 
-    store.create_login_challenge(
+    challenge = dict(
         challenge_id=challenge_id,
         child_user_id=child_user_id,
         device_id=device_id,
@@ -152,6 +183,10 @@ def start_auth(payload: StartAuthRequest) -> StartAuthResponse:
         code_hash=_hash_secret(code),
         expires_at=expires_at,
     )
+    if access is None:
+        store.create_login_challenge(**challenge)
+    else:
+        access.store.create_login_challenge(**challenge, access_approval=approval)
 
     return StartAuthResponse(
         challenge_id=challenge_id,
@@ -164,19 +199,27 @@ def start_auth(payload: StartAuthRequest) -> StartAuthResponse:
 def verify_auth(payload: VerifyAuthRequest) -> VerifyAuthResponse:
     store = get_signal_store()
     store.initialize()
-    pending_user = store.consume_login_challenge(
+    challenge = dict(
         challenge_id=payload.challenge_id,
         parent_phone=_normalize_phone(payload.phone_number),
         code_hash=_hash_secret(payload.code),
         now=datetime.now(UTC),
     )
-    if pending_user is None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired verification code.",
-        )
-
     token = secrets.token_urlsafe(48)
+    if settings.phone_allowlist_enabled:
+        approved, user = get_app_access(store).verify(
+            normalize_access_phone(payload.phone_number), token_hash=_hash_secret(token), **challenge,
+        )
+        if not approved:
+            raise _app_access_denied()
+        if user is None:
+            raise _invalid_verification_code()
+        return _auth_response(user, token=token)
+
+    pending_user = store.consume_login_challenge(**challenge)
+    if pending_user is None:
+        raise _invalid_verification_code()
+
     user = store.upsert_app_user(
         child_user_id=pending_user.child_user_id,
         device_id=pending_user.device_id,
@@ -186,6 +229,14 @@ def verify_auth(payload: VerifyAuthRequest) -> VerifyAuthResponse:
         token_hash=_hash_secret(token),
     )
     return _auth_response(user, token=token)
+
+
+def _app_access_denied() -> HTTPException:
+    return HTTPException(403, "App access is not available for this number.")
+
+
+def _invalid_verification_code() -> HTTPException:
+    return HTTPException(400, "Invalid or expired verification code.")
 
 
 @router.get("/me", response_model=AuthUserResponse)
@@ -203,20 +254,39 @@ def update_me(
     return _user_response(updated)
 
 
+@router.post("/app/ping", status_code=status.HTTP_204_NO_CONTENT)
+def ping_app(payload: AppPingRequest, user: AppUser = Depends(require_app_user)) -> None:
+    _require_registered_device(payload.device_id, user)
+    if not get_signal_store().record_app_ping(user.token_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid app token.")
+
+
+def _require_registered_device(device_id: str, user: AppUser) -> None:
+    if device_id != user.external_device_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Device id does not match the authenticated user.",
+        )
+
+
 @router.post(
     "/app/messages",
-    response_model=AppMessagesResponse,
+    response_model=AppMessagesResponse | AndroidMessagesResponse,
     status_code=status.HTTP_202_ACCEPTED,
 )
 def ingest_app_messages(
     payload: AppMessagesRequest,
     user: AppUser = Depends(require_app_user),
-) -> AppMessagesResponse:
-    if payload.device_id != user.external_device_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Device id does not match the authenticated user.",
-        )
+) -> AppMessagesResponse | AndroidMessagesResponse:
+    _require_registered_device(payload.device_id, user)
+
+    if settings.conversation_mode != "legacy":
+        if settings.conversation_app_grouping and all(
+            message.source_type == "accessibility" and message.sender is not None
+            for message in payload.messages
+        ):
+            return _ingest_android_messages(payload, user)
+        return _ingest_conversations(payload, user)
 
     events: list[AppAcceptedMessage] = []
     for message in payload.messages:
@@ -250,6 +320,169 @@ def ingest_app_messages(
         received=len(payload.messages),
         accepted=len(events),
         events=events,
+    )
+
+
+def _conversation_time(message: AppMessageItem) -> datetime:
+    try:
+        occurred_at = message.resolved_occurred_at()
+        if occurred_at.tzinfo is None:
+            occurred_at = occurred_at.replace(tzinfo=UTC)
+        occurred_at = occurred_at.astimezone(UTC)
+        if occurred_at.year == 9999:
+            raise ValueError
+    except (ValueError, OverflowError, OSError):
+        raise HTTPException(status_code=422, detail="Invalid conversation timestamp.") from None
+    return occurred_at
+
+
+def _ingest_android_messages(payload: AppMessagesRequest, user: AppUser) -> AndroidMessagesResponse:
+    store = get_conversation_store()
+    user_id = str(user.child_user_id)
+    keys = []
+    turns = {}
+    for message in payload.messages:
+        occurred_at = _conversation_time(message)
+        try:
+            key = str(_app_message_event_id(user=user, message=message))
+            if key not in turns:
+                message.text.encode("utf-8")
+                turns[key] = CapturedTurn.from_message(
+                    occurred_at, message.source_app, message.sender, message.text,
+                )
+        except UnicodeEncodeError:
+            raise HTTPException(422, "Invalid message encoding.") from None
+        keys.append(key)
+
+    mode = settings.conversation_mode
+    job, assignments, transcripts = store.reserve_android(
+        user_id, turns, mode, datetime.now(UTC), settings.conversation_daily_limit,
+        transcript_byte_budget(settings.conversation_app_context_tokens),
+    )
+    if job:
+        if mode == "direct":
+            run_direct(store, job, transcripts)
+        else:
+            submit_batch(store, job, transcripts)
+
+    event_ids = list(dict.fromkeys(key for ids in assignments.values() for key in ids))
+    rows = store.get_events(user_id, event_ids)
+    if any(
+        rows[key]["status"] == "submitting"
+        or (rows[key]["status"] == "failed" and rows[key]["attempt"] == 1)
+        for key in transcripts
+    ):
+        raise _temporary_conversation_error()
+
+    events = [
+        _android_ack(message.message_id, [rows[event_id] for event_id in assignments[key]])
+        for key, message in zip(keys, payload.messages)
+    ]
+    return AndroidMessagesResponse(
+        received=len(keys), accepted=sum(event.status == "accepted" for event in events), events=events,
+    )
+
+
+def _android_ack(message_id: str | None, rows: list[dict]) -> AndroidMessageAck:
+    states = {row["status"] for row in rows}
+    if "skipped" in states:
+        status, reason = "skipped", "daily_conversation_limit"
+    elif "failed" in states:
+        status, reason = "failed", "processing_failed"
+    elif "submitting" in states:
+        status, reason = "submitting", None
+    else:
+        status, reason = "accepted", None
+    return AndroidMessageAck(
+        message_id=message_id, event_id=UUID(rows[0]["event_id"]),
+        event_ids=[UUID(row["event_id"]) for row in rows], status=status, reason=reason,
+        stored_signal=(
+            _conversation_ack(rows[0]) if states == {"completed"} else StoredSignalAck(stored=False)
+        ),
+    )
+
+
+def _temporary_conversation_error() -> HTTPException:
+    return HTTPException(
+        status_code=503, detail="Conversation processing is temporarily unavailable.",
+        headers={"Retry-After": "120"},
+    )
+
+
+def _ingest_conversations(payload: AppMessagesRequest, user: AppUser) -> AppMessagesResponse:
+    store = get_conversation_store()
+    user_id = str(user.child_user_id)
+    now = datetime.now(UTC)
+    keys = []
+    items: dict[str, datetime] = {}
+    transcripts: dict[str, str] = {}
+    for message in payload.messages:
+        occurred_at = _conversation_time(message)
+        key = str(message.event_id or _app_message_event_id(user=user, message=message))
+        keys.append(key)
+        items.setdefault(key, occurred_at)
+        transcripts.setdefault(key, message.text)
+    mode = settings.conversation_mode
+    try:
+        job = store.reserve(user_id, items, mode, now, settings.conversation_daily_limit)
+    except ConversationQuotaExceeded as exc:
+        raise HTTPException(
+            status_code=429,
+            detail={"code": "daily_conversation_limit", "remaining": exc.remaining},
+            headers={"Retry-After": str(int((exc.reset_at - now).total_seconds()) + 1)},
+        ) from None
+    if job:
+        if mode == "direct":
+            run_direct(store, job, transcripts)
+        else:
+            submit_batch(store, job, transcripts)
+    rows = store.get_events(user_id, keys)
+    if any(rows[key]["status"] == "submitting" or (
+        rows[key]["status"] == "failed" and rows[key]["attempt"] < 2
+    ) for key in keys):
+        raise _temporary_conversation_error()
+    if any(rows[key]["status"] == "failed" for key in keys):
+        raise HTTPException(status_code=502, detail="Conversation processing failed.")
+    events = [
+        AppAcceptedMessage(
+            message_id=message.message_id, event_id=UUID(key), status="accepted",
+            stored_signal=_conversation_ack(rows[key]),
+        )
+        for key, message in zip(keys, payload.messages)
+    ]
+    return AppMessagesResponse(received=len(keys), accepted=len(events), events=events)
+
+
+class ConversationStatus(BaseModel):
+    event_id: UUID = Field(serialization_alias="eventId")
+    status: Literal["submitting", "pending", "completed", "failed", "skipped"]
+    retryable: bool
+    reason: Literal["daily_conversation_limit", "processing_failed"] | None = None
+    stored_signal: StoredSignalAck = Field(serialization_alias="storedSignal")
+
+
+@router.get("/app/messages/{event_id}", response_model=ConversationStatus)
+def get_app_conversation(
+    event_id: UUID, user: AppUser = Depends(require_app_user),
+) -> ConversationStatus:
+    if settings.signal_store_provider != "mongodb":
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    row = get_conversation_store().get_events(str(user.child_user_id), [str(event_id)]).get(str(event_id))
+    if row is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    return ConversationStatus(
+        event_id=event_id, status=row["status"],
+        retryable=row["status"] == "failed" and row["attempt"] < 2,
+        reason="processing_failed" if row["status"] == "failed" else row.get("reason"),
+        stored_signal=_conversation_ack(row),
+    )
+
+
+def _conversation_ack(row: dict) -> StoredSignalAck:
+    if row["status"] != "completed":
+        return StoredSignalAck(stored=False)
+    return StoredSignalAck(
+        stored=True, signal_id=row["event_id"], daily_score_id=f"{row['user_id']}:{row['day']}",
     )
 
 

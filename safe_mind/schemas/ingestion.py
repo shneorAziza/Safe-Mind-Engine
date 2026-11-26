@@ -39,16 +39,31 @@ class StoredSignalAck(BaseModel):
     model_config = {"populate_by_name": True}
 
 
-class AppAcceptedMessage(BaseModel):
+class AppMessageAck(BaseModel):
     message_id: str | None = Field(default=None, alias="messageId")
     event_id: UUID = Field(alias="eventId")
-    status: Literal["accepted"]
     stored_signal: StoredSignalAck = Field(alias="storedSignal")
 
     model_config = {"populate_by_name": True}
+
+
+class AppAcceptedMessage(AppMessageAck):
+    status: Literal["accepted"]
 
 
 class AppMessagesResponse(BaseModel):
     received: int
     accepted: int
     events: list[AppAcceptedMessage]
+
+
+class AndroidMessageAck(AppMessageAck):
+    event_ids: list[UUID] = Field(alias="eventIds")
+    status: Literal["accepted", "submitting", "skipped", "failed"]
+    reason: Literal["daily_conversation_limit", "processing_failed"] | None = None
+
+
+class AndroidMessagesResponse(BaseModel):
+    received: int
+    accepted: int
+    events: list[AndroidMessageAck]

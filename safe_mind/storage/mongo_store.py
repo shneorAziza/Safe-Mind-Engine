@@ -45,11 +45,25 @@ class MongoSignalStore:
             db.app_users.create_index("child_user_id", unique=True)
             db.app_users.create_index("token_hash", unique=True)
             db.app_users.create_index([("parent_phone", 1), ("external_device_id", 1)], unique=True)
+            db.app_users.create_index("external_device_id")
+            db.app_users.create_index([("app_ping_alert_status", 1), ("last_app_ping_at", 1)])
             db.app_login_challenges.create_index("id", unique=True)
             db.app_login_challenges.create_index("expires_at")
             db.eval_dataset_jobs.create_index("id", unique=True)
             db.eval_dataset_jobs.create_index([("created_at", -1)])
+            db.conversation_events.create_index([("user_id", 1), ("day", 1), ("alert_eligible", 1)])
+            db.conversation_events.create_index([("user_id", 1), ("received_at", 1)])
+            db.conversation_events.create_index("job_id")
+            db.conversation_jobs.create_index([("next_check_at", 1), ("status", 1)])
+            db.conversation_jobs.create_index("created_at")
+            db.conversation_eval_runs.create_index([("created_at", -1)])
+            db.conversation_days.create_index([("user_id", 1), ("day", 1)], unique=True)
+            db.conversation_days.create_index([("status", 1), ("day", 1), ("user_id", 1)])
+            db.conversation_days.create_index([("delivery", 1), ("day", 1)])
             self._initialized = True
+
+    def conversation_database(self) -> Any:
+        return self._db()
 
     def ping(self) -> None:
         self._get_client().admin.command("ping")
@@ -362,6 +376,7 @@ class MongoSignalStore:
         parent_phone: str,
         code_hash: str,
         expires_at: datetime,
+        access_approval: str | None = None,
     ) -> None:
         now = datetime.now(UTC)
         self._db().app_login_challenges.insert_one(
@@ -376,6 +391,7 @@ class MongoSignalStore:
                 "expires_at": expires_at,
                 "created_at": now,
                 "consumed_at": None,
+                "access_approval": access_approval,
             }
         )
 
@@ -386,16 +402,22 @@ class MongoSignalStore:
         parent_phone: str,
         code_hash: str,
         now: datetime,
+        access_approval: str | None = None,
+        session=None,
     ) -> AppUser | None:
+        match_phone = (
+            {"access_approval": access_approval} if access_approval else {"parent_phone": parent_phone}
+        )
         row = self._db().app_login_challenges.find_one_and_update(
             {
                 "id": challenge_id,
-                "parent_phone": parent_phone,
+                **match_phone,
                 "code_hash": code_hash,
                 "expires_at": {"$gt": now},
                 "consumed_at": None,
             },
             {"$set": {"consumed_at": now}},
+            session=session,
         )
         if not row:
             return None
@@ -419,6 +441,7 @@ class MongoSignalStore:
         name: str,
         parent_phone: str,
         token_hash: str,
+        session=None,
     ) -> AppUser:
         now = datetime.now(UTC)
         self._db().app_users.update_one(
@@ -436,14 +459,58 @@ class MongoSignalStore:
                 "$setOnInsert": {"created_at": now},
             },
             upsert=True,
+            session=session,
         )
-        user = self.get_app_user_by_child_user_id(child_user_id)
+        user = _app_user_from_row(self._db().app_users.find_one(
+            {"child_user_id": str(child_user_id)}, session=session,
+        ))
         if user is None:
             raise RuntimeError("MongoDB did not return a stored app user.")
         return user
 
     def get_app_user_by_token_hash(self, token_hash: str) -> AppUser | None:
         return _app_user_from_row(self._db().app_users.find_one({"token_hash": token_hash}))
+
+    def record_app_ping(self, token_hash: str) -> bool:
+        result = self._db().app_users.update_one(
+            {"token_hash": token_hash},
+            {
+                "$currentDate": {"last_app_ping_at": True},
+                "$set": {"app_ping_alert_status": "ready"},
+                "$unset": {"app_ping_alert_at": "", "app_ping_alert_message_id": ""},
+            },
+        )
+        return bool(result.matched_count)
+
+    def claim_app_offline_alert(self, cutoff: datetime) -> dict | None:
+        return self._db().app_users.find_one_and_update(
+            {"app_ping_alert_status": "ready", "last_app_ping_at": {"$lte": cutoff}},
+            {
+                "$set": {"app_ping_alert_status": "sending"},
+                "$currentDate": {"app_ping_alert_at": True},
+            },
+            sort=[("last_app_ping_at", 1)],
+            projection={"parent_phone": 1, "last_app_ping_at": 1},
+        )
+
+    def finish_app_offline_alert(self, claim: dict, message_id: str | None) -> None:
+        self._db().app_users.update_one(
+            {
+                "_id": claim["_id"],
+                "last_app_ping_at": claim["last_app_ping_at"],
+                "app_ping_alert_status": "sending",
+            },
+            {"$set": {
+                "app_ping_alert_status": "accepted" if message_id else "review",
+                "app_ping_alert_message_id": message_id,
+            }},
+        )
+
+    def review_stale_app_offline_alerts(self, cutoff: datetime) -> int:
+        return self._db().app_users.update_many(
+            {"app_ping_alert_status": "sending", "app_ping_alert_at": {"$lte": cutoff}},
+            {"$set": {"app_ping_alert_status": "review"}},
+        ).modified_count
 
     def get_app_user_by_child_user_id(self, child_user_id: UUID) -> AppUser | None:
         return _app_user_from_row(

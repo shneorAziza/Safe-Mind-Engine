@@ -1,0 +1,89 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Send SafeMind WhatsApp alerts when a registered app stops checking in
+Parameters:
+  ImageUri:
+    Type: String
+    Description: ECR image URI pinned to the same digest as the API
+  WorkerRoleArn:
+    Type: String
+    Description: Lambda execution role with CloudWatch Logs permissions
+  MongoUriSecret:
+    Type: String
+  MongoDatabase:
+    Type: String
+    Default: safe_mind
+  WhatsAppAccessTokenSecret:
+    Type: String
+  WhatsAppPhoneNumberIdSecret:
+    Type: String
+  WhatsAppTemplateName:
+    Type: String
+    Default: safe_mind_app_offline
+  WhatsAppTemplateLanguage:
+    Type: String
+    Default: he
+  ScheduleState:
+    Type: String
+    Default: DISABLED
+    AllowedValues: [ENABLED, DISABLED]
+Resources:
+  AppPingWorker:
+    Type: AWS::Lambda::Function
+    Properties:
+      PackageType: Image
+      Code:
+        ImageUri: !Ref ImageUri
+      ImageConfig:
+        Command: [safe_mind.lambda_app_ping.handler]
+      Role: !Ref WorkerRoleArn
+      MemorySize: 256
+      Timeout: 240
+      ReservedConcurrentExecutions: 1
+      Environment:
+        Variables:
+          SAFE_MIND_ENV: production
+          SAFE_MIND_SIGNAL_STORE_PROVIDER: mongodb
+          SAFE_MIND_MONGODB_DATABASE: !Ref MongoDatabase
+          SAFE_MIND_MONGODB_URI: !Sub '{{resolve:secretsmanager:${MongoUriSecret}:SecretString}}'
+          SAFE_MIND_WHATSAPP_ACCESS_TOKEN: !Sub '{{resolve:secretsmanager:${WhatsAppAccessTokenSecret}:SecretString}}'
+          SAFE_MIND_WHATSAPP_PHONE_NUMBER_ID: !Sub '{{resolve:secretsmanager:${WhatsAppPhoneNumberIdSecret}:SecretString}}'
+          SAFE_MIND_WHATSAPP_APP_OFFLINE_TEMPLATE_NAME: !Ref WhatsAppTemplateName
+          SAFE_MIND_WHATSAPP_TEMPLATE_LANGUAGE: !Ref WhatsAppTemplateLanguage
+  ScheduleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: InvokeAppPingWorker
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt AppPingWorker.Arn
+  AppPingSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      State: !Ref ScheduleState
+      ScheduleExpression: rate(5 minutes)
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      Target:
+        Arn: !GetAtt AppPingWorker.Arn
+        RoleArn: !GetAtt ScheduleRole.Arn
+        Input: '{}'
+        RetryPolicy:
+          MaximumEventAgeInSeconds: 300
+          MaximumRetryAttempts: 1
+Outputs:
+  WorkerName:
+    Value: !Ref AppPingWorker
