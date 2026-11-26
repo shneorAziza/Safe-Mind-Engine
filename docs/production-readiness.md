@@ -34,6 +34,11 @@ in [AI_AGENT_CONTEXT.md](AI_AGENT_CONTEXT.md) and rollout instructions in the
   five-minute intervals. The App Ping worker is active. The conversation
   worker polls Batch with parent-alert delivery off pending distinct
   authorization.
+- Release source was deployed directly from the local checkout to AWS ECR.
+  On 2026-11-26, GitHub still showed `96e1f1c` as the latest commit and the
+  local `codex/production-release-20261126` branch had four release commits
+  through `f31ce12` without a matching branch on GitHub. This check changed
+  neither implementation nor deployment.
 
 ## Staging
 
