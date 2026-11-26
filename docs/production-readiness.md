@@ -27,8 +27,9 @@ in [AI_AGENT_CONTEXT.md](AI_AGENT_CONTEXT.md) and rollout instructions in the
   were configured from the existing API settings without recording values.
   The project owner confirmed approval for processing real conversations
   through Batch. A direct synthetic Luna request passed with the production
-  credential. A synthetic production Batch was accepted and pending at the
-  initial check. Both worker functions passed manual invocations without
+  credential. A synthetic production Batch completed, its score was visible
+  in public Eval, and OpenAI confirmed both test files were removed. Both
+  worker functions passed manual invocations without
   sending messages. AWS Scheduler confirmed both schedules enabled at
   five-minute intervals. The App Ping worker is active. The conversation
   worker polls Batch with parent-alert delivery off pending distinct
@@ -237,8 +238,6 @@ in [AI_AGENT_CONTEXT.md](AI_AGENT_CONTEXT.md) and rollout instructions in the
 
 - Verify one approved Android device can complete WhatsApp login and submit
   an authenticated Ping. No OTP or alert was sent during release verification.
-- Confirm the synthetic production Batch result is imported and provider
-  files are removed. A prior synthetic run already verified that lifecycle.
 - Observe the two schedules and CloudWatch worker logs during initial use.
   Conversation alerts can be enabled separately after explicit authorization
   for WhatsApp delivery.
