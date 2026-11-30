@@ -1,6 +1,6 @@
 # SafeMind Project Status
 
-Last updated 2026-11-26
+Last updated 2026-11-30
 
 This is the current handoff. Update it at the end of every session with the
 implementation, verification and deployment state. Keep durable design rules
@@ -8,6 +8,63 @@ in [AI_AGENT_CONTEXT.md](AI_AGENT_CONTEXT.md) and rollout instructions in the
 [AWS runbook](../deploy/aws/README.md).
 
 ## Production
+
+- On 2026-11-30, deployed the compact team console and the 400-token
+  conversation output cap. The public `safe-mind-api:prod` alias points
+  to version 4. The API and both workers use immutable ECR image digest
+  `sha256:f50ab5bfc5dc3ee463e2ac1f805f310e2f4037061e368bb9b4b45a448451eccc`.
+  Version 3 remains the rollback target and uses the same WhatsApp sender.
+  All 72 packaged files matched the workspace. Compared with version 3,
+  only the conversation cap and the three team console assets changed.
+- Private and public smoke checks passed health, console shells and assets,
+  the protected parent route, unauthenticated Ping, and initial rejection
+  of an unapproved phone. Public team login, secure session and logout
+  passed. Authenticated reads of the parent timeline, conversation
+  metadata and Eval history also passed. Both worker stacks completed
+  with their existing environments, schedules and delivery settings.
+  CloudWatch recorded a completed scheduled invocation on the new
+  image for each worker. Production credentials were retained.
+- Read-only Meta and AWS checks confirmed that the public API and both
+  workers use the connected WhatsApp sender ending in 1327. Meta still
+  lists the previous sender as connected for other projects. SafeMind
+  leaves it in place for those projects. One explicitly approved OTP
+  from the already-active sender was accepted on version 3, and the
+  recipient confirmed receipt. No test device was registered and no
+  second OTP was sent.
+
+- On 2026-11-30, a read-only review of the live parent console, MongoDB
+  and OpenAI Batch metadata confirmed that the API alias still points to
+  version 3. In the reviewed sample, 21 of 25 analysis units had scores,
+  including 15 with all seven metrics at the minimum. Four units failed
+  application score import despite successful Batch request status. Three
+  reached the configured output-token cap. The fourth used fewer tokens.
+  The importer had discarded the response-level failure reasons and all
+  four jobs' provider files had been removed, so the exact causes could
+  not be recovered. Two days were incomplete and two entered calibration.
+  The console combined failed and skipped counts and omitted failure
+  details. The timeline also filled the date range with individual empty
+  rows. Application code, deployment and database records were unchanged.
+  No test suite or new provider requests for scoring were run.
+
+- Earlier on 2026-11-30, deployed the team console and coordinated the
+  WhatsApp cutover in API version 3. That release used ECR image digest
+  `sha256:ee970cf0469e01cd4f5e105d650e4cb081e639ad05fed30f813c01e485946fec`.
+  The 72 packaged application files matched the tested workspace files.
+  API version 2 remains available for rollback.
+- The effective API and worker environments use the new sender. Both worker
+  stacks pin the same Secrets Manager version. The App Ping worker retains
+  `safe_mind_app_offline`. The API and conversation worker use the approved
+  Hebrew `safe_mind_parent_alert_v2`. Both schedules are enabled at five-minute
+  intervals. The conversation schedule passes `send_alerts: true` and automatic
+  Eval delivery is disabled. A read-only query of the effective production
+  database found zero `ready` and zero `sending` trend alerts before activation.
+  CloudWatch recorded a completed scheduled run for each updated worker.
+- Private version 3 checks passed readiness, the console shell and assets,
+  protected routes and allowlist rejection. Public checks passed readiness,
+  both console entry points, updated CSS, unauthenticated rejection, and
+  login and logout with the existing Eval credentials. The allowlist was not
+  changed. Production trend and offline
+  delivery were already confirmed in an isolated test with the new sender.
 
 - On 2026-11-26, the public API Gateway integration moved to the
   `safe-mind-api:prod` alias and was switched from baseline version 1 to
@@ -17,7 +74,7 @@ in [AI_AGENT_CONTEXT.md](AI_AGENT_CONTEXT.md) and rollout instructions in the
   Public readiness returned `200`, a number outside the allowlist returned
   `403` before OTP delivery, and unauthenticated Ping and App Access returned
   `401`. There were no active unapproved devices to reconcile.
-- API and both worker Lambdas use the ECR image digest
+- The November 26 API and both worker Lambdas used the ECR image digest
   `sha256:97138cc339a3eda50c7693240402e94731a088e36192c07d86be72d81ce01b85`.
   The application source is commit `ca6f8ab`. The image reused the prior
   production Python 3.12 runtime after the full upload timed out. Worker
@@ -31,9 +88,18 @@ in [AI_AGENT_CONTEXT.md](AI_AGENT_CONTEXT.md) and rollout instructions in the
   in public Eval, and OpenAI confirmed both test files were removed. Both
   worker functions passed manual invocations without
   sending messages. AWS Scheduler confirmed both schedules enabled at
-  five-minute intervals. The App Ping worker is active. The conversation
-  worker polls Batch with parent-alert delivery off pending distinct
-  authorization.
+  five-minute intervals. The release left conversation trend delivery off
+  pending separate approval to send messages to parents.
+- On 2026-11-29, read-only AWS checks confirmed both production schedules
+  remained enabled at five-minute intervals. The conversation stack had
+  `SendAlerts=false`, and the active schedule passed `send_alerts: false`.
+  Batch polling and day finalization use the same worker independently of
+  that flag. The App Ping schedule is separate. OTP delivery and device
+  receipt were not exercised. A read-only production MongoDB query found
+  zero trend alerts queued with `delivery: ready`. Both configured WhatsApp
+  secret references had an `AWSCURRENT` version. The stack uses the
+  `safe_mind_parent_alert` template. No messages were sent and no production
+  settings or deployments were changed.
 - Release source was deployed directly from the local checkout to AWS ECR.
   On 2026-11-26, GitHub still showed `96e1f1c` as the latest commit and the
   local `codex/production-release-20261126` branch had four release commits
@@ -42,6 +108,12 @@ in [AI_AGENT_CONTEXT.md](AI_AGENT_CONTEXT.md) and rollout instructions in the
 
 ## Staging
 
+- No separate staging deployment was performed for version 4. The candidate
+  was tested locally and invoked privately on the production Lambda before
+  the public alias moved.
+
+- No AWS staging deployment was performed for the November 30 release.
+  The new sender was verified in an isolated local environment before cutover.
 - The combined candidate has not been deployed to AWS staging. The app
   availability flow passed an isolated local end-to-end test with confirmed
   WhatsApp receipt. The 2026-11-22 read-only AWS check found the production
@@ -53,6 +125,229 @@ in [AI_AGENT_CONTEXT.md](AI_AGENT_CONTEXT.md) and rollout instructions in the
   `UTILITY`. Implementation and deployment were unchanged by this check.
 
 ## Implemented locally
+
+- On 2026-11-30, stopped the local team console preview and verified that
+  TCP port 8077 was closed on both loopback addresses. The isolated
+  database was left running. A read-only GitHub check confirmed that
+  `origin/main` matched the current local commit before the pending
+  release changes. No application files, staging or production deployments,
+  or Git branches were changed in this session. Tests were not rerun.
+
+- On 2026-11-30, removed an unused icon-button parameter and spacing
+  variable. Updated the local sender setting to match production after
+  verifying the local credential could read the connected sender.
+  JavaScript syntax, Ruff and whitespace checks passed. All 121 tests
+  passed locally and in the final AMD64 candidate with isolated MongoDB.
+  The image passed offline handler, asset, scoring-cap and build-input
+  checks. Pytest reported existing Mangum and Starlette deprecations.
+
+- On 2026-11-30, made the Eval Dataset check and run buttons equal
+  width across the full action row. Browser checks confirmed equal
+  widths at 320, 390, 768 and 1280 pixels and that a successful
+  Dataset check enabled the run action. No new run or provider calls
+  were made. The test suite was not rerun for this CSS change.
+  Staging and production were unchanged.
+
+- On 2026-11-30, placed Save on the left and Cancel on the right in the
+  shared parent dialog. Made the Eval form more compact and moved its
+  actions next to the Dataset preview prompt. Eval accepts local Israeli
+  test numbers and converts them before sending the existing API payload.
+  The shared baseline now scrolls with the page. Browser checks at 320,
+  390, 768 and 1280 pixels covered the compact form, dialog order,
+  consent reset, a synthetic local-number Eval run with simulated
+  providers, and baseline scrolling. All 16 targeted console and Eval
+  tests passed against isolated MongoDB. The synthetic preview remains
+  available on port 8077. Staging and production were unchanged.
+
+- On 2026-11-30, moved score and conversation controls into the shared
+  timeline rows. Removed duplicate expansion status text, added daily
+  estimated cost and signed deviation counts, and left empty-day status
+  and controls blank. Aligned the parent and Eval summaries, raised the
+  copy controls, moved dialog actions left, and brought expected-date
+  chips beside the picker. The WhatsApp consent target now fills green
+  when checked and explains how to enable it.
+  Browser checks covered the parent profile, Eval, dialog alignment,
+  expansion, mixed deviations and consent at 320, 390, 768 and 1280
+  pixels. JavaScript fixtures checked missing, zero and partial costs.
+  All 16 targeted MongoDB console and Eval tests passed. The synthetic
+  preview remains available on port 8077. No live WhatsApp messages
+  were sent. Staging and production were unchanged.
+
+- On 2026-11-30, applied the approved compact dashboard styling across
+  the team console, including sign-in, navigation, dialogs, parent
+  history and Eval. Eval now groups date controls, uses icon-based
+  test-delivery consent and highlights expected versus actual alert
+  dates. Parent history keeps empty day rows at the normal height and
+  opens per-attempt token details from the conversation cost column.
+  The preview remains available at `http://127.0.0.1:8077/admin` with
+  synthetic data and simulated providers. Browser checks covered
+  320, 390, 768 and 1280 pixels, keyboard focus and Escape, range
+  submission, date duplicates and removal, consent reset, conversation
+  detail and completed Eval runs with matching and differing dates.
+  JavaScript fixtures covered pending progress, failed versus skipped
+  counts, and full, partial and missing estimates. All 34 targeted
+  tests passed against the isolated local MongoDB instance. JavaScript
+  syntax and whitespace checks passed. No live provider requests,
+  staging deployments or production deployments were made.
+
+- On 2026-11-30, styled the dashboard status picker with SafeMind colors
+  and restored a distinct top table border with matching header corners.
+  The native control keeps its default picker where customizable selects
+  are unsupported. The local browser verified the expanded picker, mouse
+  and keyboard selection, Escape and focus return, and the layout at
+  390 and 1280 pixels. The synthetic preview remains on port 8077.
+  The backend suite was not rerun for this CSS change. Staging and
+  production were unchanged.
+
+- On 2026-11-30, raised Luna's shared Direct and Batch output cap to 400
+  tokens. Compacted the dashboard with Heebo, filled search and status
+  controls, inset keyboard focus, an accessible plus button and dashes for
+  missing usage. Prepared two design examples with synthetic entries.
+  The isolated preview was restarted at `http://127.0.0.1:8077/admin`.
+  Browser checks covered the search, status filter, missing cost, opening
+  and closing the add dialog, and keyboard focus at 320, 390 and 1280
+  pixels. Readiness returned 200. All 26 targeted tests passed against
+  local MongoDB. JavaScript syntax, Ruff and whitespace checks passed.
+  No live scoring requests were run. Staging and production were unchanged.
+
+- On 2026-11-30, traced the 200-token conversation output cap to the
+  initial Luna scorer commit `ca6f8ab`. Direct and Batch share the cap and
+  a seven-integer response schema. The commit gives no specific rationale
+  for the cap. A search found no installed design skills in the project
+  directories, so the requested removal needs the skill names or paths.
+  Staging and production were unchanged by that review.
+
+- On 2026-11-29, prepared the next production release with trend alert
+  delivery enabled in the [worker parameter file](../deploy/aws/conversation-worker.production-parameters.json).
+  CloudFormation accepted the worker template and all three planned parameter
+  values. The runbook describes activation, backlog review and pausing trend
+  delivery while keeping Batch processing active. The user approved enabling
+  trend delivery as part of the upcoming release and asked to defer rollout.
+  The worker test covers the scheduler flag, one send attempt, provider
+  acceptance and uncertain outcomes routed to review.
+  The local Linux AMD64 image `safe-mind-api:release-prep-20261129`, ID
+  `sha256:ee970cf0469e01cd4f5e105d650e4cb081e639ad05fed30f813c01e485946fec`,
+  passed a network-disabled smoke check for all four Lambda handlers,
+  readiness through API Gateway HTTP API v2, and the updated console assets.
+  The suite passed 121 tests both on the host and in the candidate image,
+  using isolated local MongoDB replica-set data. Pytest reported Mangum and
+  Starlette deprecations. Ruff, JavaScript syntax and whitespace checks passed.
+  The image stayed local until the November 30 release. No staging deployment
+  or live WhatsApp delivery test was run in this preparation step.
+
+- On 2026-11-29, implemented the approved score-table mockup in the shared
+  team console stylesheet. Baseline and daily scores use equally spaced,
+  centered columns. The daily score table spans the expanded panel below
+  its existing controls, with each change directly below its score.
+  Chrome measured matching column positions in Eval at 320, 390, 1280 and
+  1440 pixels and in the demo parent profile at 1280 pixels. Switching
+  between scores and conversations worked in Eval. The full test suite was
+  not rerun. Staging and production were unchanged.
+
+- On 2026-11-29, restarted the team console preview at
+  `http://localhost:8077/eval` with its isolated synthetic MongoDB data and
+  simulated providers. The local UI now uses lighter Noto Sans Hebrew,
+  neutral timeline rows, and labeled icon controls for copying the run ID,
+  copying its link and signing out. The run completion icon and the compact
+  day rows retain their existing meanings for assistive technology.
+  Local readiness and the updated assets returned HTTP 200. Chrome verified
+  the saved run, keyboard focus and its copy tooltip, and opening and closing
+  the alert day and switching to per-conversation scores. JavaScript syntax
+  and whitespace checks passed. The full test suite was not rerun. Staging
+  and production were unchanged.
+
+- On 2026-11-27, compacted the Eval results summary and reused the parent
+  profile's sticky baseline and newest-first day rows. Expanded days show
+  saved daily scores, deviations, individual conversation scores, and
+  delivery status when available. The run header retains the copy controls,
+  progress, expected and actual alert days, token usage and estimated cost.
+  The follow-up removed unused styles, simplified result rendering, and
+  aligned the team console guide, README, architecture notes, app API
+  contract and AWS guide with the current UI and legacy routes. The local
+  preview on port 8077 passed Chrome checks at 320, 390, 1024 and 1440 pixels
+  on a saved 54-conversation run. The in-progress summary passed with a
+  browser fixture, and the parent profile's live conversation fetch still
+  worked. All 120 tests passed against the local MongoDB replica set. Ruff,
+  JavaScript syntax and whitespace checks passed. Pytest reported a Mangum
+  deprecation and a local cache write warning. No live provider calls or
+  deployment were performed. Staging and production were unchanged.
+
+- On 2026-11-27, compacted the expanded parent-day views. Daily scores and
+  conversation counts now use the toolbar space. Zero counts, missing
+  delivery state and decision rationale are omitted. A follow-up removed the
+  saved daily score heading. Chrome confirmed all seven scores remain visible.
+  Chrome passed the toolbar checks at
+  320, 390, 768, 1024 and 1440 pixels, including browser fixtures with
+  nonzero counts and a delivery state. JavaScript syntax and whitespace
+  passed. Backend tests were not rerun for this frontend change. Staging
+  and production were unchanged.
+
+- On 2026-11-27, pinned the selected device's baseline above the parent
+  timeline and displayed saved daily and individual conversation scores in
+  rows. The timeline API exposes the baseline computed by the alert engine
+  from the first ten saved finalized days, independent of date filters.
+  Chrome passed at 320, 390, 1024 and 1440 pixels, including a historical
+  date-range change and the existing Eval timeline. All 120 tests passed
+  with isolated local MongoDB databases. The preview was restarted on port
+  8077. Staging and production were unchanged.
+
+- On 2026-11-27, reviewed the parent-profile screenshot and generated a
+  design proposal with grouped overview metrics, a left-aligned edit action,
+  and separate daily scores and conversations views. Revised the mockup to
+  show newest-first full-width day rows with inline expanded details and
+  subtle status colors. Implemented the approved design in the local parent
+  profile. Chrome verified sorting, status labels, full-width expansion,
+  keyboard toggles, score comparisons and conversation details at 320, 390,
+  768, 1024 and 1440 pixels. The existing Eval timeline also passed its
+  browser check. JavaScript syntax and whitespace passed. Backend tests
+  were not rerun for this frontend change. Staging and production were
+  unchanged.
+
+- On 2026-11-27, compacted the parent header, metrics and range controls,
+  aligned selection and disclosure chevrons, and put day details beside the
+  timeline on desktop and directly below the selected day on narrower
+  screens. Chrome verified the parent profile at 390, 768, 1024 and 1440 pixels
+  and the shared timeline in Eval. JavaScript syntax and whitespace passed.
+  Backend tests were not rerun for this frontend change. Staging and
+  production were unchanged.
+
+- On 2026-11-27, reviewed screenshots of the local team console and proposed
+  a compact parent list, a responsive Eval workspace, and per-parent estimated
+  model costs. Generated a side-by-side visual mockup for design review.
+  Implemented the approved design with the supplied light SafeMind logo,
+  one row per parent, separate Eval setup, history and results views, and
+  persistent navigation. Cost estimates reuse per-attempt pricing by model,
+  mode and context tier and distinguish partial and unavailable estimates.
+  All 119 tests passed with isolated test databases on local MongoDB. Chrome
+  verified the refreshed preview at 390, 1024 and 1440 pixels. Staging and
+  production were unchanged.
+
+- On 2026-11-27, started a loopback-only team console preview at
+  `http://localhost:8077/admin` using a dedicated local MongoDB replica set
+  and synthetic records. The preview simulates Luna and WhatsApp. Chrome
+  verified form login, the dashboard and deep-link recovery of a finished
+  54-conversation, 18-day run. No staging or production changes were made.
+
+- On 2026-11-27, added the Hebrew team console with a shared login form,
+  revocable sessions, parent access management, and per-device activity,
+  usage and scoring history. MongoDB deployments serve the console at
+  `/admin` and the new simulation screen at `/eval`.
+- Eval now validates a guided 18-day, 54-conversation JSON scenario, keeps
+  run IDs and deep links, reports progress, and compares expected and actual
+  alert days. The worker can deliver opted-in simulation alerts separately
+  from app trend alerts. Enable the API and worker flags together in the
+  isolated test environment. No production deployment was made.
+
+- On 2026-11-26, updated the Eval dataset prompt and paste instructions to
+  match the CSV and JSON formats accepted by the parser, including field names,
+  UTC timestamps, escaping and dataset limits. Both prompt examples passed
+  the local preview API. Markdown fences and pasted Python reproduced the
+  reported 422. The prompt now asks for inline data instead of files or
+  scripts. Converted the supplied 17-record synthetic example to JSON and
+  verified its dates and count through the local preview API.
+  Eval tests returned 21 passed and one skipped without a MongoDB replica
+  set. Ruff and dashboard JavaScript syntax checks passed. No staging or
+  production deployment was performed.
 
 - Conversation scoring with Luna direct or Batch, one seven-metric score
   per conversation, a 50-conversation daily default quota, and usage and
@@ -66,12 +361,13 @@ in [AI_AGENT_CONTEXT.md](AI_AGENT_CONTEXT.md) and rollout instructions in the
 - A worker for Batch collection and cleanup, daily closure and separate
   WhatsApp delivery. The worker template defaults to a disabled schedule
   and delivery off.
-- An updated Eval dashboard with manual UID entry and a user picker, newest
+- The legacy Eval dashboard with manual UID entry and a user picker, newest
   days first, conversation and day states, usage and Excel export. Synthetic
   direct and resumable Batch simulations use the shared scoring and alert
   logic. The WhatsApp test action appears in the simulation sidebar when an
   alert and valid test destination are available.
-- Eval **App Access** manages a shared list of approved parent phones using
+- Legacy Eval **App Access** manages the same list of approved parent phones
+  as the team console using
   existing Basic Auth and MongoDB. The API flag
   `SAFE_MIND_PHONE_ALLOWLIST_ENABLED` defaults to false for manual seeding.
   When enabled, registration and existing app tokens require membership.
@@ -92,6 +388,103 @@ in [AI_AGENT_CONTEXT.md](AI_AGENT_CONTEXT.md) and rollout instructions in the
 
 ## Verified
 
+- On 2026-11-30, exercised the login-code routes, authenticated Ping,
+  app-availability worker, and conversation trend worker with the new sender
+  against a disposable local MongoDB replica set and synthetic scores. Meta
+  accepted exactly one Hebrew message per trigger, including the approved
+  `safe_mind_parent_alert_v2` after 13 synthetic days closed. Re-running both
+  workers sent no duplicates. The recipient confirmed all three messages.
+  The isolated container was removed. A live configuration check found the
+  production API and App Ping worker still use the previous sender, so it
+  remains active pending the coordinated cutover. No test suite run,
+  application change, or staging or production deployment was performed.
+
+- On 2026-11-29, verified that the active production API alias and App Ping
+  worker still use the previous WhatsApp sender. The conversation worker has
+  no effective sender while delivery is off, and both worker stacks reference
+  the same sender secret. The next production release is prepared to use
+  approved template `safe_mind_parent_alert_v2`. During that release, rotate
+  the shared sender value to Meta Phone Number ID `1479357255257978`, update
+  the API candidate, and verify the effective sender in both workers. The
+  new sender is connected and its display name is pending Meta review. No
+  runtime configuration, Meta sender registration or deployment changed here.
+
+- On 2026-11-29, submitted the revised Hebrew parent trend-alert text as
+  `safe_mind_parent_alert_v2` with three bold spans, numbered guidance and
+  the `Safe Mind` footer. Meta readback matched the requested body and footer.
+  Meta subsequently reported `APPROVED` in category `MARKETING`. A live AWS
+  check confirmed that the production stack still selects
+  `safe_mind_parent_alert` with `SendAlerts=false`. Meta accepted one test
+  WhatsApp with the new template from the new sender to the requested test
+  destination. The recipient confirmed receipt and appearance. No test suite
+  run, application change or deployment was performed.
+
+- On 2026-11-29, read-only Meta Graph API checks confirmed that the existing
+  local WhatsApp token is valid and has both `whatsapp_business_management`
+  and `whatsapp_business_messaging`. Meta reports that the configured business
+  account is approved and verified. Meta accepted a new sender with the
+  `SafeMind` display name, verified ownership by SMS, and registered it with
+  Cloud API after the prior WhatsApp account release propagated. Meta readback
+  confirmed `CONNECTED` and `VERIFIED`. The registration PIN was stored in
+  AWS Secrets Manager. Meta accepted one `hello_world` test message from the
+  new sender to the authorized destination, and the recipient confirmed
+  receipt. The sender profile photo was replaced with the supplied dark
+  logo without the wordmark, and Meta readback confirmed the photo changed.
+  Meta rejected the `Safe Mind` display-name edit while the initial `SafeMind`
+  name is pending review. The latest 2026-11-30 read-only Meta check showed
+  `CONNECTED` and `PENDING_REVIEW`, with no new name request. The parent-alert
+  template has a `Safe Mind` footer. No templates, application code, staging
+  or production deployments were changed in the follow-up. Sender cutover
+  remains pending. No test suite was run.
+
+- On 2026-11-29, mapped pre-production acceptance requirements against the
+  application contracts, alert engine, current tests and AWS runbook. The
+  requirements cover Android access and ingestion, scoring and day closure,
+  delivery and recovery, privacy, the team console and Eval, and release
+  readiness. The next step is to turn them into a test matrix for a specific
+  release candidate, using isolated data and an approved test destination for
+  live WhatsApp checks. No tests, live environment checks, application code
+  changes or deployment changes were made in this review.
+
+- On 2026-11-27, reviewed the local team console on port 8077 using
+  synthetic data. Checked Eval setup and history, reopened the saved run,
+  expanded its alert day, switched between daily and conversation scores,
+  and opened a demo parent profile from the dashboard. Proposed a visual-only
+  refresh for the shared stylesheet, preserving RTL layout, control positions
+  and interaction order. The mockups explored lighter Hebrew type, subtler
+  separators, familiar icons for copy and exit controls, and less repeated
+  status text while retaining labels for metrics and alert states. Application
+  code, the local server, staging and production deployments were unchanged.
+  No test suite, new Eval run, provider call or live environment check was
+  run in this review.
+
+- On 2026-11-27, all 118 tests passed against a temporary local MongoDB 8
+  replica set. Both Eval paths processed 54 conversations with provider mocks.
+  Tests verified the engine's actual decision triggered one simulated send
+  even when the date differed from the expected date, and no decision
+  triggered no send. Luna returned 54 conversations in the guided format
+  and passed the 18-day validation without editing the output.
+- Chrome passed the team flow at 390px and 1280px, including login, logout,
+  deep links, parent details, preview, consent gating, and screenshots.
+  A local API Gateway HTTP API v2 smoke passed secure cookie handoff and
+  revocation. Ruff, JavaScript syntax and whitespace checks passed.
+  CloudFormation validated the updated worker template. No live WhatsApp
+  delivery, AWS staging deployment, or production deployment was run.
+
+- On 2026-11-27, the original WhatsApp setup chat confirmed that SafeMind
+  used an existing Meta token and sender ID from local configuration. A
+  read-only Meta Graph API check confirmed that the locally configured sender
+  is connected through Cloud API, belongs to the configured business account,
+  and that the account has all three SafeMind Hebrew templates approved.
+  Permission to add a number was not tested. No application changes,
+  message sends, test suite runs or staging or production deployments occurred.
+- On 2026-11-26, reviewed the WhatsApp sender replacement procedure against
+  the source, deployment templates and Meta and AWS documentation. The API
+  and App Ping worker need the new sender ID. Update the token if it lacks
+  access to the new sender. The conversation worker resolves WhatsApp secrets
+  when parent-alert delivery is enabled. Live AWS alias and stack checks
+  could not reach the regional endpoints. No messages, tests, application
+  changes or staging or production deployments were performed.
 - On 2026-11-25, the local HTTP smoke server and its isolated MongoDB
   replica set were stopped. The test ports were verified closed. No tests
   were rerun and no application or AWS deployment changes were made.
@@ -241,11 +634,10 @@ in [AI_AGENT_CONTEXT.md](AI_AGENT_CONTEXT.md) and rollout instructions in the
 
 ## Production follow-up
 
-- Verify one approved Android device can complete WhatsApp login and submit
-  an authenticated Ping. No OTP or alert was sent during release verification.
-- Observe the two schedules and CloudWatch worker logs during initial use.
-  Conversation alerts can be enabled separately after explicit authorization
-  for WhatsApp delivery.
+- Verify that an approved Android device can complete login and submit an
+  authenticated Ping. Production OTP receipt from the 1327 sender was
+  confirmed during the version 4 rollout.
+- Observe CloudWatch worker summaries and review counts during initial use.
 - Verify existing server-side callers of `POST /v1/ingest/messages` supply
   the configured integration token. Complete the documented Hebrew and
   English cost comparison with representative synthetic traffic.

@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     persist_signals: bool = Field(default=True, alias="SAFE_MIND_PERSIST_SIGNALS")
     enable_eval_ui: bool = Field(default=True, alias="SAFE_MIND_ENABLE_EVAL_UI")
     eval_auth_username: str = Field(default="safemind", alias="SAFE_MIND_EVAL_AUTH_USERNAME")
+    eval_auto_delivery: bool = Field(default=False, alias="SAFE_MIND_EVAL_AUTO_DELIVERY")
     eval_auth_password: str | None = Field(default=None, alias="SAFE_MIND_EVAL_AUTH_PASSWORD")
     phone_allowlist_enabled: bool = Field(default=False, alias="SAFE_MIND_PHONE_ALLOWLIST_ENABLED")
     integration_api_token: str | None = Field(default=None, alias="SAFE_MIND_INTEGRATION_API_TOKEN")

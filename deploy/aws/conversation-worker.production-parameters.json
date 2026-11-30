@@ -1,0 +1,6 @@
+[
+  {"ParameterKey": "ScheduleState", "ParameterValue": "ENABLED"},
+  {"ParameterKey": "SendAlerts", "ParameterValue": "true"},
+  {"ParameterKey": "EvalAutoDelivery", "ParameterValue": "false"},
+  {"ParameterKey": "WhatsAppTemplateName", "ParameterValue": "safe_mind_parent_alert_v2"}
+]

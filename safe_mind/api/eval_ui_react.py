@@ -1033,8 +1033,8 @@ EVAL_HTML = """
           })
         ),
         h("div", { className: "hint" },
-          h("strong", null, "Generate a long dataset with AI"),
-          "Copy the prompt, then paste the generated conversations into Historical dataset."
+          h("strong", null, "Generate a dataset with AI"),
+          "Select CSV or JSON before copying the prompt. Paste only the generated data into Historical dataset."
         ),
         h("div", { className: "field" },
           h("label", null, "Prompt to copy"),
@@ -1066,7 +1066,7 @@ EVAL_HTML = """
         ),
         h("div", { className: "hint" },
           h("strong", null, "Dataset format"),
-          "CSV or JSON with timestamp and transcript. One full conversation per record."
+          "Use timestamp and transcript for each conversation. Use ISO 8601 UTC timestamps and non-empty transcripts of up to 10,000 characters."
         ),
         h(Field, { label: "Historical dataset" },
           h("textarea", {

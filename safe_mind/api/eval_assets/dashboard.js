@@ -47,11 +47,22 @@ window.createConversationEval = function ({
   }
 
   function conversationPrompt(format, alertDays) {
+    const formatInstructions = format === "json" ? [
+      "Return a raw JSON array. Each object must have exactly two string fields: timestamp and transcript.",
+      "Use JSON escaping for quotes and line breaks inside transcript strings.",
+      'Format example: [{"timestamp":"2026-01-01T09:00:00Z","transcript":"Child: Hi.\\nAssistant: Hello."}]',
+    ] : [
+      "Return raw CSV. The first line must be exactly timestamp,transcript.",
+      'Wrap each transcript in double quotes and escape any internal double quote by doubling it ("").',
+      'Format example (header followed by one record):\ntimestamp,transcript\n2026-01-01T09:00:00Z,"Child: Hi. Assistant: Hello."',
+    ];
     return [
       "Create synthetic Safe Mind conversations. Use no real names or personal data.",
-      format === "json" ? "Return a JSON array with timestamp and transcript fields."
-        : "Return CSV with exactly timestamp,transcript columns. Quote multiline transcripts.",
-      "Each record is one complete conversation. Label turns Child and Assistant. Use UTC timestamps.",
+      ...formatInstructions,
+      "Paste the raw data directly in your reply. Do not generate a file, spreadsheet, or script.",
+      "Use no Markdown code fences, commentary, or extra fields. The format example is illustrative.",
+      "Use ISO 8601 UTC timestamps such as 2026-01-01T09:00:00Z. Return 1–100 conversations within a span of at most 90 calendar days in UTC.",
+      "Each record is one complete conversation with a non-empty transcript of at most 10,000 characters. Label turns Child and Assistant.",
       "Include at least 10 calm conversation days before any alert day.",
       "For each requested alert day, make at least three metrics consistently deviate for three consecutive days ending on that date.",
       "Use clear, non-graphic descriptions of loneliness, anxiety and hopelessness. Leave calm days between separate streaks.",

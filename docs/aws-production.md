@@ -123,7 +123,10 @@ SAFE_MIND_WHATSAPP_VERIFICATION_TEMPLATE_NAME
 SAFE_MIND_WHATSAPP_VERIFICATION_TEMPLATE_LANGUAGE
 ```
 
-The app now fails closed in production if any required secret is missing. The API Lambda exposes the internal Eval dashboard for the team and requires Basic Auth.
+The app fails closed in production if any required secret is missing.
+The legacy Eval dashboard and endpoints use Basic Auth. For the team
+console's browser-session sign-in, see the [team console guide](eval-ui.md).
+See the [readiness handoff](production-readiness.md) for deployment status.
 
 ## Local Production Smoke Test
 

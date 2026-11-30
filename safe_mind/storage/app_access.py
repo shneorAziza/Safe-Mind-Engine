@@ -63,20 +63,28 @@ class AppAccessStore:
                     first_match = identity
         return first_match
 
-    def add(self, phone: str) -> None:
+    def add(self, phone: str, parent_name: str | None = None, *, replace_name: bool = True) -> bool:
         approval_id = uuid4().hex
 
         def add(session):
-            self.db.app_phone_allowlist.update_one(
-                {"_id": phone}, {"$setOnInsert": {"approval_id": approval_id}},
-                upsert=True, session=session,
+            update = {"$setOnInsert": {"approval_id": approval_id}}
+            if parent_name is not None and replace_name:
+                update["$set"] = {"parent_name": parent_name}
+            elif parent_name is not None:
+                update["$setOnInsert"]["parent_name"] = parent_name
+            result = self.db.app_phone_allowlist.update_one(
+                {"_id": phone}, update, upsert=True, session=session,
             )
+            return result.upserted_id is not None
 
-        self._transaction(add)
+        return self._transaction(add)
 
-    def remove(self, phone: str) -> int:
+    def remove(self, phone: str, *, approval_id: str | None = None) -> int:
         def remove(session):
-            removed = self.db.app_phone_allowlist.delete_one({"_id": phone}, session=session)
+            filters = {"_id": phone}
+            if approval_id is not None:
+                filters["approval_id"] = approval_id
+            removed = self.db.app_phone_allowlist.delete_one(filters, session=session)
             if not removed.deleted_count:
                 return 0
             aliases = [
@@ -127,6 +135,7 @@ class AppAccessStore:
                 {"$set": {
                     # A per-user marker preserves the unique index and cannot match a SHA-256 token hash.
                     "token_hash": {"$concat": ["revoked:", "$child_user_id"]},
+                    "previous_app_ping_at": {"$ifNull": ["$last_app_ping_at", "$previous_app_ping_at"]},
                     "updated_at": datetime.now(UTC),
                 }},
                 {"$unset": [

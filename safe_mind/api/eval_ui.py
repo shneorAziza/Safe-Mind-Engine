@@ -10,7 +10,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Callable, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field, model_validator
@@ -21,6 +21,7 @@ from safe_mind.alerts.models import AlertTimelineDay, ParentAlertDecision
 from safe_mind.api.app_access import router as app_access_router
 from safe_mind.api.eval_conversations import router as conversation_router
 from safe_mind.api.eval_ui_react import EVAL_HTML as REACT_EVAL_HTML
+from safe_mind.api.team_session import COOKIE, require_team
 from safe_mind.core.config import settings
 from safe_mind.integrations.parent_contacts import ParentContact
 from safe_mind.integrations.whatsapp import WhatsAppSendResult, send_parent_whatsapp_alert
@@ -32,7 +33,12 @@ from safe_mind.storage.models import StoredSignal
 security = HTTPBasic(auto_error=False)
 
 
-def require_eval_auth(credentials: HTTPBasicCredentials | None = Depends(security)) -> None:
+def require_eval_auth(
+    request: Request, credentials: HTTPBasicCredentials | None = Depends(security),
+) -> None:
+    if COOKIE in request.cookies:
+        require_team(request)
+        return
     password = settings.eval_auth_password
     if not password:
         if _eval_auth_password_required():

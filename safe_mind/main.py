@@ -35,7 +35,7 @@ def create_app() -> FastAPI:
             "/v1/app/messages", "/v1/app/ping", "/v1/auth/start", "/v1/auth/verify",
             "/v1/ingest/messages",
             "/v1/integrations/next/messages",
-        } or path.startswith(("/eval/conversations/simulations", "/eval/app-access")):
+        } or path.startswith(("/eval/conversations/simulations", "/eval/app-access", "/admin/api")):
             return JSONResponse(
                 status_code=422,
                 content={"detail": [
@@ -49,6 +49,8 @@ def create_app() -> FastAPI:
     async def record_http_metrics(request: Request, call_next):
         started_at = perf_counter()
         response = await call_next(request)
+        if request.url.path.startswith(("/admin/api", "/eval/")):
+            response.headers["Cache-Control"] = "no-store"
         elapsed_ms = (perf_counter() - started_at) * 1000
         route = getattr(request.scope.get("route"), "path", request.url.path)
         method = request.method
@@ -66,6 +68,13 @@ def create_app() -> FastAPI:
     if settings.enable_eval_ui:
         from safe_mind.api.eval_ui import router as eval_ui_router
 
+        if settings.signal_store_provider == "mongodb":
+            from safe_mind.api.team_admin import api, pages
+            from safe_mind.api.team_session import router as session_router
+
+            app.include_router(pages)
+            app.include_router(session_router)
+            app.include_router(api)
         app.include_router(eval_ui_router)
     return app
 

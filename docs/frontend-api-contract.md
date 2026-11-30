@@ -446,7 +446,9 @@ POST /eval/datasets/run
 GET /metrics
 ```
 
-The Eval endpoints are enabled for the team on the production API Lambda and require Basic Auth.
-They are internal tools and must not be called by the frontend app.
+The legacy Eval endpoints on the production API Lambda require Basic Auth.
+The team console uses its own browser session for `/admin/api`. Both are
+internal tools outside the Android app contract. See the
+[team console guide](eval-ui.md).
 
 `POST /v1/integrations/next/messages` requires `SAFE_MIND_INTEGRATION_API_TOKEN` and is only for backend-to-backend legacy integration/testing. Do not embed that secret in Android or any client-side app.

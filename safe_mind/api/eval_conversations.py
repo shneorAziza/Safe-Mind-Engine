@@ -7,8 +7,8 @@ from fastapi.responses import FileResponse
 
 from safe_mind.api.conversation_usage import EVENT_VIEW, event_view, usage_report
 from safe_mind.api.eval_simulation import (
-    DatasetInput, StartSimulation, TestDelivery, continue_direct, dataset_summary,
-    deliver_test_alert, parse_dataset, run_summary, simulation_report, start_simulation,
+    DatasetInput, StartSimulation, TestDelivery, continue_simulation, deliver_test_alert,
+    parse_dataset, preview_dataset, run_summary, simulation_report, start_simulation,
 )
 from safe_mind.core.config import settings
 from safe_mind.storage.conversations import ConversationStore, get_conversation_store
@@ -94,22 +94,46 @@ def _run(store: ConversationStore, run_id: UUID) -> dict:
 
 @router.post("/eval/conversations/simulations/preview")
 def preview_simulation(payload: DatasetInput) -> dict:
-    return dataset_summary(parse_dataset(payload))
+    return preview_dataset(payload, parse_dataset(payload))
 
 
 @router.get("/eval/conversations/simulations")
 def list_simulations() -> dict:
+    store = _store()
+    runs = list(store.eval_runs.find().sort("created_at", -1).limit(20))
+    stats = {
+        row["_id"]: row for row in store.events.aggregate([
+            {"$match": {"user_id": {"$in": [run["_id"] for run in runs]}, "scope": "eval"}},
+            {"$group": {"_id": "$user_id",
+                        "finished": {"$sum": {"$cond": [
+                            {"$in": ["$status", ["completed", "failed"]]}, 1, 0,
+                        ]}}}},
+        ])
+    }
     return {"runs": [
-        run_summary(run) for run in _store().eval_runs.find().sort("created_at", -1).limit(20)
-    ]}
+        {**run_summary(run), "finished": stats.get(run["_id"], {}).get("finished", 0),
+         "delivery_pending": bool(run.get("auto_delivery_pending"))}
+        for run in runs
+    ], "auto_delivery_available": settings.eval_auto_delivery}
 
 
 @router.post("/eval/conversations/simulations", status_code=202)
 def create_simulation(payload: StartSimulation) -> dict:
     items = parse_dataset(payload)
+    preview = preview_dataset(payload, items)
+    if preview["issues"]:
+        raise HTTPException(422, preview["issues"][0])
     if not settings.openai_api_key:
         raise HTTPException(503, "An OpenAI API key is required to run a simulation.")
-    return {"id": start_simulation(_store(), payload.mode, items)}
+    if payload.delivery_phone or payload.delivery_confirmed:
+        if not payload.delivery_phone or not payload.delivery_confirmed:
+            raise HTTPException(422, "יש להזין מספר בדיקה ולאשר אותו לפני ההרצה.")
+        if not settings.eval_auto_delivery:
+            raise HTTPException(503, "מסירת WhatsApp אוטומטית אינה זמינה בסביבה זו.")
+    return {"id": start_simulation(
+        _store(), payload.mode, items, expected_alert_days=payload.expected_alert_days,
+        prepare_only=payload.prepare_only, delivery_phone=payload.delivery_phone,
+    )}
 
 
 @router.get("/eval/conversations/simulations/{run_id}")
@@ -119,11 +143,14 @@ def get_simulation(run_id: UUID) -> dict:
 
 
 @router.post("/eval/conversations/simulations/{run_id}/continue")
-def continue_simulation(run_id: UUID, payload: DatasetInput) -> dict:
+def continue_run(run_id: UUID, payload: DatasetInput) -> dict:
     store = _store()
     if not settings.openai_api_key:
         raise HTTPException(503, "An OpenAI API key is required to resume a simulation.")
-    return {"processed": continue_direct(store, _run(store, run_id), parse_dataset(payload))}
+    run = _run(store, run_id)
+    if run["mode"] == "batch" and not run.get("prepared"):
+        raise HTTPException(409, "הרצת Batch זו כבר הוגשה לספק.")
+    return {"processed": continue_simulation(store, run, parse_dataset(payload))}
 
 
 @router.post("/eval/conversations/simulations/{run_id}/test-delivery")

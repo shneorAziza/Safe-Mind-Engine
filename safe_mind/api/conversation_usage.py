@@ -6,16 +6,22 @@ from safe_mind.alerts.engine import metric_deviations, rebuild_daily_alert_state
 from safe_mind.alerts.models import AlertPolicy
 from safe_mind.analysis.conversations import MODEL
 from safe_mind.storage.conversations import ConversationStore, alert_cutoff
+from safe_mind.storage.models import DailySignalRecord
 
 PRICES_PER_MILLION = {"batch": (0.05, 0.005, 0.25), "direct": (0.10, 0.01, 0.50)}
+LONG_CONTEXT_THRESHOLD = 272_000
+Calibration = tuple[list[DailySignalRecord], dict[str, float] | None]
 
 
-def estimated_cost(usage: dict) -> float | None:
+def estimated_cost(usage: dict, *, long_context: bool | None = None) -> float | None:
     model = usage["model"]
-    if (model != MODEL and not model.startswith(f"{MODEL}-")) or "input_tokens" not in usage:
+    rates = PRICES_PER_MILLION.get(usage["mode"])
+    if (model != MODEL and not model.startswith(f"{MODEL}-")) or "input_tokens" not in usage or not rates:
         return None
-    rate, cached_rate, output_rate = PRICES_PER_MILLION[usage["mode"]]
-    if usage["input_tokens"] > 272_000:
+    rate, cached_rate, output_rate = rates
+    if long_context is None:
+        long_context = usage["input_tokens"] > LONG_CONTEXT_THRESHOLD
+    if long_context:
         rate, cached_rate, output_rate = rate * 2, cached_rate * 2, output_rate * 1.5
     cached = usage["cached_input_tokens"]
     return (
@@ -81,20 +87,25 @@ def event_view(event: dict) -> dict:
     }
 
 
-def day_views(events, snapshots, *, start: date, end: date, now: datetime) -> list[dict]:
+def _calibration(snapshots, policy: AlertPolicy) -> Calibration:
+    rows = sorted((row for row in snapshots if row["status"] == "finalized"), key=lambda row: row["day"])
+    records = [daily_record_from_snapshot(row) for row in rows[:policy.baseline_calibration_days]]
+    _, scores, _ = rebuild_daily_alert_state(records, policy=policy)
+    return records, scores
+
+
+def day_views(
+    events, snapshots, *, start: date, end: date, now: datetime,
+    calibration: Calibration | None = None,
+) -> list[dict]:
     by_day = defaultdict(list)
     for event in events:
         by_day[event["day"]].append(event)
     by_snapshot = {item["day"]: item for item in snapshots}
-    records = [
-        daily_record_from_snapshot(row)
-        for row in sorted(by_snapshot.values(), key=lambda row: row["day"])
-        if row["status"] == "finalized"
-    ]
     policy = AlertPolicy()
     baseline_days = policy.baseline_calibration_days
-    baseline_records = records[:baseline_days]
-    _, baseline, _ = rebuild_daily_alert_state(baseline_records)
+    baseline_records, baseline = calibration if calibration is not None else _calibration(by_snapshot.values(), policy)
+    calibration_days = {record.day for record in baseline_records}
     days = []
     for offset in range((end - start).days + 1):
         day = start + timedelta(days=offset)
@@ -110,7 +121,8 @@ def day_views(events, snapshots, *, start: date, end: date, now: datetime) -> li
         finalized_scores = snapshot.get("scores")
         deviations = {}
         if (
-            status == "finalized" and decision and decision.get("reason") != "insufficient_baseline"
+            status == "finalized" and day not in calibration_days and decision
+            and decision.get("reason") != "insufficient_baseline"
             and reference is not None and finalized_scores is not None
         ):
             deviations = {
@@ -132,6 +144,7 @@ def day_views(events, snapshots, *, start: date, end: date, now: datetime) -> li
             "scores": mean_scores(items), "finalized_scores": finalized_scores,
             "finalized_count": snapshot.get("conversation_count") if status == "finalized" else None,
             "baseline": reference, "baseline_progress": progress, "baseline_goal": baseline_days,
+            "is_baseline_day": day in calibration_days,
             "decision": decision, "deviations": deviations, "delivery": snapshot.get("delivery"),
             "usage": summarize_usage(items)[1],
         })
@@ -150,13 +163,20 @@ def usage_report(store: ConversationStore, user_id: str, start: date, end: date)
     events = store.events.find({
         **scope, "day": {"$gte": start.isoformat(), "$lte": end.isoformat()},
     }, {"day": 1, "received_at": 1, "status": 1, "scores": 1, "usage": 1, "alert_eligible": 1})
-    preceding_baseline = list(store.days.find({
-        "user_id": user_id, "status": "finalized", "day": {"$lt": start.isoformat()},
-    }).sort("day", 1).limit(AlertPolicy().baseline_calibration_days))
-    snapshots = [*preceding_baseline, *store.days.find({
+    policy = AlertPolicy()
+    calibration = _calibration(store.days.find({
+        "user_id": user_id, "status": "finalized",
+    }).sort("day", 1).limit(policy.baseline_calibration_days), policy)
+    baseline_records, baseline_scores = calibration
+    snapshots = store.days.find({
         "user_id": user_id, "day": {"$gte": start.isoformat(), "$lte": end.isoformat()},
-    })]
+    })
     return {
         "user_id": user_id, "usage": usage, "totals": totals,
-        "days": day_views(events, snapshots, start=start, end=end, now=datetime.now(UTC)),
+        "baseline": {
+            "scores": baseline_scores,
+            "complete_days": len(baseline_records),
+            "required_days": policy.baseline_calibration_days,
+        },
+        "days": day_views(events, snapshots, start=start, end=end, now=datetime.now(UTC), calibration=calibration),
     }

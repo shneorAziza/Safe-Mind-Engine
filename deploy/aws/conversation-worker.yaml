@@ -28,18 +28,29 @@ Parameters:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
+  EvalAutoDelivery:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
   WhatsAppAccessTokenSecret:
     Type: String
     Default: safe-mind/prod/whatsapp-access-token
   WhatsAppPhoneNumberIdSecret:
     Type: String
     Default: safe-mind/prod/whatsapp-phone-number-id
+  WhatsAppPhoneNumberIdSecretVersion:
+    Type: String
+    Default: ''
+    Description: Optional Secrets Manager version ID for a coordinated sender cutover
   WhatsAppTemplateName:
     Type: String
     Default: safe_mind_parent_alert
 Conditions:
-  AlertsEnabled: !Equals [!Ref SendAlerts, 'true']
+  AlertsEnabled: !Or
+    - !Equals [!Ref SendAlerts, 'true']
+    - !Equals [!Ref EvalAutoDelivery, 'true']
   ReserveWorkerConcurrency: !Equals [!Ref ReserveConcurrency, 'true']
+  PinWhatsAppSenderVersion: !Not [!Equals [!Ref WhatsAppPhoneNumberIdSecretVersion, '']]
 Resources:
   ConversationWorker:
     Type: AWS::Lambda::Function
@@ -60,13 +71,17 @@ Resources:
           SAFE_MIND_MONGODB_DATABASE: !Ref MongoDatabase
           SAFE_MIND_MONGODB_URI: !Sub '{{resolve:secretsmanager:${MongoUriSecret}:SecretString}}'
           OPENAI_API_KEY: !Sub '{{resolve:secretsmanager:${OpenAIKeySecret}:SecretString}}'
+          SAFE_MIND_EVAL_AUTO_DELIVERY: !Ref EvalAutoDelivery
           SAFE_MIND_WHATSAPP_ACCESS_TOKEN: !If
             - AlertsEnabled
             - !Sub '{{resolve:secretsmanager:${WhatsAppAccessTokenSecret}:SecretString}}'
             - !Ref AWS::NoValue
           SAFE_MIND_WHATSAPP_PHONE_NUMBER_ID: !If
             - AlertsEnabled
-            - !Sub '{{resolve:secretsmanager:${WhatsAppPhoneNumberIdSecret}:SecretString}}'
+            - !If
+              - PinWhatsAppSenderVersion
+              - !Sub '{{resolve:secretsmanager:${WhatsAppPhoneNumberIdSecret}:SecretString:::${WhatsAppPhoneNumberIdSecretVersion}}}'
+              - !Sub '{{resolve:secretsmanager:${WhatsAppPhoneNumberIdSecret}:SecretString}}'
             - !Ref AWS::NoValue
           SAFE_MIND_WHATSAPP_TEMPLATE_NAME: !Ref WhatsAppTemplateName
   ScheduleRole:

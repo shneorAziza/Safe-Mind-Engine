@@ -10,7 +10,8 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from safe_mind.alerts.conversation_days import deliver_conversation_alerts, finalize_conversation_days
+from safe_mind import lambda_conversations
+from safe_mind.alerts.conversation_days import finalize_conversation_days
 from safe_mind.alerts.engine import SCORE_KEYS
 from safe_mind.analysis import conversations
 from safe_mind.api import app_auth
@@ -121,7 +122,8 @@ def test_daily_finalizer_waits_for_complete_input_then_weights_each_conversation
     assert "delivery" not in snapshot
 
 
-def test_repeated_finalization_worker_does_not_resend_claimed_alert(monkeypatch):
+@pytest.mark.parametrize("accepted", [True, False])
+def test_conversation_worker_sends_only_when_enabled_and_claims_once(monkeypatch, accepted):
     user_id = uuid4()
     store = Mock()
     store.days.find_one_and_update.side_effect = [{
@@ -135,12 +137,30 @@ def test_repeated_finalization_worker_does_not_resend_claimed_alert(monkeypatch)
     signals.get_app_user_by_child_user_id.return_value = SimpleNamespace(
         child_user_id=user_id, parent_phone="+972000000000",
     )
-    send = Mock(return_value=SimpleNamespace(sent=True, message_id="test"))
+    send = Mock(return_value=SimpleNamespace(sent=accepted, message_id="test" if accepted else None))
     monkeypatch.setattr("safe_mind.alerts.conversation_days.send_parent_whatsapp_alert", send)
-    assert deliver_conversation_alerts(store, signals)["whatsapp_sent"] == 1
-    assert deliver_conversation_alerts(store, signals)["whatsapp_sent"] == 0
+    store.jobs.find_one.return_value = None
+    monkeypatch.setattr(lambda_conversations, "get_conversation_store", lambda: store)
+    monkeypatch.setattr(lambda_conversations, "get_signal_store", lambda: signals)
+    monkeypatch.setattr(lambda_conversations, "poll_conversation_jobs", Mock(return_value={"imported": 0}))
+    monkeypatch.setattr(lambda_conversations, "finalize_conversation_days", Mock(return_value={"finalized": 1}))
+    monkeypatch.setattr(settings, "eval_auto_delivery", False)
+
+    disabled = lambda_conversations.handler({"send_alerts": False}, None)
+    assert disabled == {"imported": 0, "finalized": 1, "oldest_job_seconds": 0}
+    store.days.find_one_and_update.assert_not_called()
+    send.assert_not_called()
+
+    enabled = lambda_conversations.handler({"send_alerts": True}, None)
+    assert enabled["whatsapp_sent"] == int(accepted)
+    assert enabled["whatsapp_review"] == int(not accepted)
+    repeat = lambda_conversations.handler({"send_alerts": True}, None)
+    assert repeat["whatsapp_sent"] == repeat["whatsapp_review"] == 0
     send.assert_called_once()
-    assert store.days.update_one.call_args.args[1]["$set"]["delivery"] == "sent"
+    assert store.days.update_one.call_args.args[1]["$set"] == {
+        "delivery": "sent" if accepted else "review",
+        "delivery_message_id": "test" if accepted else None,
+    }
 
 
 def test_app_api_preserves_pending_ack_and_never_echoes_invalid_transcript(monkeypatch):

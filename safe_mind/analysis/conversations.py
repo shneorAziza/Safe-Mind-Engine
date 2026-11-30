@@ -17,7 +17,7 @@ from safe_mind.storage.conversations import ConversationStore
 
 MODEL = "gpt-6-luna"
 ENDPOINT = "/v1/responses"
-MAX_OUTPUT_TOKENS = 200
+MAX_OUTPUT_TOKENS = 400
 TERMINAL = {"completed", "failed", "expired", "cancelled"}
 POLL_INTERVAL = timedelta(minutes=5)
 logger = logging.getLogger(__name__)

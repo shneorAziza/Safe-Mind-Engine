@@ -16,6 +16,10 @@ Parameters:
     Type: String
   WhatsAppPhoneNumberIdSecret:
     Type: String
+  WhatsAppPhoneNumberIdSecretVersion:
+    Type: String
+    Default: ''
+    Description: Optional Secrets Manager version ID for a coordinated sender cutover
   WhatsAppTemplateName:
     Type: String
     Default: safe_mind_app_offline
@@ -32,6 +36,7 @@ Parameters:
     AllowedValues: ['true', 'false']
 Conditions:
   ReserveWorkerConcurrency: !Equals [!Ref ReserveConcurrency, 'true']
+  PinWhatsAppSenderVersion: !Not [!Equals [!Ref WhatsAppPhoneNumberIdSecretVersion, '']]
 Resources:
   AppPingWorker:
     Type: AWS::Lambda::Function
@@ -52,7 +57,14 @@ Resources:
           SAFE_MIND_MONGODB_DATABASE: !Ref MongoDatabase
           SAFE_MIND_MONGODB_URI: !Sub '{{resolve:secretsmanager:${MongoUriSecret}:SecretString}}'
           SAFE_MIND_WHATSAPP_ACCESS_TOKEN: !Sub '{{resolve:secretsmanager:${WhatsAppAccessTokenSecret}:SecretString}}'
-          SAFE_MIND_WHATSAPP_PHONE_NUMBER_ID: !Sub '{{resolve:secretsmanager:${WhatsAppPhoneNumberIdSecret}:SecretString}}'
+          SAFE_MIND_WHATSAPP_PHONE_NUMBER_ID: !If
+            - PinWhatsAppSenderVersion
+            - !Sub '{{resolve:secretsmanager:${WhatsAppPhoneNumberIdSecret}:SecretString:::${WhatsAppPhoneNumberIdSecretVersion}}}'
+            - !Sub '{{resolve:secretsmanager:${WhatsAppPhoneNumberIdSecret}:SecretString}}'
+          SAFE_MIND_WHATSAPP_SENDER_VERSION: !If
+            - PinWhatsAppSenderVersion
+            - !Ref WhatsAppPhoneNumberIdSecretVersion
+            - !Ref AWS::NoValue
           SAFE_MIND_WHATSAPP_APP_OFFLINE_TEMPLATE_NAME: !Ref WhatsAppTemplateName
           SAFE_MIND_WHATSAPP_TEMPLATE_LANGUAGE: !Ref WhatsAppTemplateLanguage
   ScheduleRole:

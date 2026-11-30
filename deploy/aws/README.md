@@ -38,6 +38,7 @@ Do not commit filled secret values.
 - `lambda-api-function.template.json`: Lambda API function template.
 - `lambda-finalizer-function.template.json`: Lambda finalizer function template.
 - `conversation-worker.yaml`: conversation Lambda worker and its EventBridge schedule.
+- `conversation-worker.production-parameters.json`: delivery settings for the planned production worker release.
 - `app-ping-worker.yaml`: app availability Lambda worker and its EventBridge schedule.
 
 ## Lambda release candidate
@@ -140,6 +141,43 @@ execution per worker on accounts with sufficient quota.
 If the API image itself must be rolled back, restore the previous digest and its
 compatible environment. Keep the conversation worker available for any jobs and
 file cleanup still pending from this release.
+
+### Enable trend alerts in the next production release
+
+Use `conversation-worker.production-parameters.json` when preparing the
+change set for `safe-mind-prod-conversation-worker`. Also supply the verified
+candidate image URI pinned by digest and preserve the existing role, secret
+references, database and concurrency settings. The change set should select the
+approved Hebrew `safe_mind_parent_alert_v2` template, enable trend delivery and
+keep automatic Eval delivery disabled.
+
+When replacing the sender in the same release, set the new Meta Phone Number ID
+in `safe-mind/prod/whatsapp-phone-number-id` and use it for
+`SAFE_MIND_WHATSAPP_PHONE_NUMBER_ID` in the API release candidate. Set that API
+candidate's `SAFE_MIND_WHATSAPP_TEMPLATE_NAME` to the approved trend template so
+its Eval test action uses the same wording. Verify OTP from the new sender in
+isolation before moving the `prod` alias. Set `WhatsAppPhoneNumberIdSecretVersion` to the
+new secret version ID in both worker change sets so they resolve the intended
+version during the cutover. Later sender changes must update that parameter.
+Review the sender references before executing the change sets, then verify the
+effective sender ID in the API alias and both workers. Confirm receipt at the
+approved test destination before retiring the old sender from service.
+
+Before executing it, count the `conversation_days` records with
+`delivery: "ready"` in the production database. The first enabled worker
+invocations can attempt older queued alerts. Review any such alerts before
+activation, and verify the intended sender and approved Hebrew trend template.
+If there is no dedicated staging environment, verify the candidate image and
+complete the mocked flow with synthetic data in an isolated local MongoDB
+replica set. Use a single approved test device and destination for live
+registration, check-in and delivery checks during the controlled rollout.
+
+After activation, confirm the enabled five-minute schedule passes the JSON
+boolean `send_alerts: true`, then monitor `whatsapp_sent` and
+`whatsapp_review`. A message ID establishes provider acceptance. Confirm
+receipt separately at the approved test destination. To pause trend sending,
+restore `SendAlerts=false` with `ScheduleState=ENABLED` so Batch polling
+and day finalization continue.
 
 ## App availability alerts
 

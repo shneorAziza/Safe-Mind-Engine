@@ -19,7 +19,9 @@ contain no clinical diagnosis.
   verification. Ingestion also checks the registered device. Store the token
   hash and keep parent contacts in the backend's `app_users` collection.
 - Keep backend integration credentials server-side. The production internal
-  ingestion routes use the integration bearer token. Keep Eval behind Basic Auth.
+  ingestion routes use the integration bearer token. The MongoDB team console
+  uses a shared login form with revocable server sessions, same-origin writes,
+  and the configured Eval credentials. Legacy Eval HTTP routes retain Basic Auth.
 - The optional parent-phone allowlist is managed through authenticated Eval
   and requires a MongoDB replica set. Check the normalized phone before OTP
   delivery and token issuance and on each authenticated app request when
@@ -108,14 +110,20 @@ distress metrics can count as deviations in their respective directions.
   storage and outside the project's Zero Data Retention path. Use synthetic
   data for verification until provider eligibility and retention have been
   reviewed for the intended use.
-- Keep Eval monitoring read-only. Display conversation status, closed-day
-  decisions and delivery separately. Read saved usage and scores for the
-  selected user and range.
+- Keep the parent history and Eval results views read-only. Share the
+  day view, baseline display and score tables between them. Display
+  conversation status, closed-day decisions and delivery separately.
+  Keep the parent device's saved baseline independent of its date filter.
+  Eval uses only the selected run's data for its baseline and results.
 - Run historical simulations with synthetic `timestamp,transcript` datasets
   and a separate run ID and simulation clock. Reuse the scorer and alert
   engine. Isolate runs from app quotas, production decisions and delivery.
   Persist run metadata, scores and usage. Keep new transcripts ephemeral.
-  Send a test WhatsApp only through an explicit action with a test destination.
+  Automatic Eval WhatsApp delivery requires explicit per-run consent to a test
+  destination and a separate environment flag. Send only for actual engine
+  decisions once a run settles. Claim attempts atomically and do not retry
+  uncertain sends. Keep the full destination out of reports and remove it
+  after delivery settles.
 - Test scoring, quota, finalization and alerts with fixed inputs and provider
   mocks where practical. Use isolated databases and synthetic data for
   integration and staging checks. Verify the public contract and older records
@@ -130,7 +138,7 @@ distress metrics can count as deviations in their respective directions.
 | Redaction and model requests | `safe_mind/privacy/redactor.py`, `safe_mind/analysis/conversations.py` |
 | Storage and quota | `safe_mind/storage/conversations.py`, `safe_mind/storage/mongo_store.py` |
 | Worker, scores and alerts | `safe_mind/lambda_conversations.py`, `safe_mind/alerts/conversation_days.py`, `safe_mind/alerts/engine.py` |
-| Eval | `safe_mind/api/eval_conversations.py`, `safe_mind/api/eval_simulation.py`, `safe_mind/api/eval_ui_react.py`, `safe_mind/api/eval_assets/dashboard.js` |
+| Team console and Eval | `safe_mind/api/team_admin.py`, `safe_mind/api/team_session.py`, `safe_mind/api/eval_simulation.py`, `safe_mind/api/eval_assets/admin.js` |
 | Runtime settings and health | `safe_mind/core/config.py`, `safe_mind/api/health.py`, `safe_mind/api/metrics.py` |
 
 See the [project README](../README.md) for local setup and tests, the

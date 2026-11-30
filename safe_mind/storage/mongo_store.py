@@ -57,6 +57,10 @@ class MongoSignalStore:
             db.conversation_jobs.create_index([("next_check_at", 1), ("status", 1)])
             db.conversation_jobs.create_index("created_at")
             db.conversation_eval_runs.create_index([("created_at", -1)])
+            db.conversation_eval_runs.create_index([("auto_delivery_pending", 1), ("created_at", 1)])
+            db.app_phone_allowlist.create_index("approval_id", unique=True)
+            db.team_sessions.create_index("expires_at", expireAfterSeconds=0)
+            db.team_login_attempts.create_index("expires_at", expireAfterSeconds=0)
             db.conversation_days.create_index([("user_id", 1), ("day", 1)], unique=True)
             db.conversation_days.create_index([("status", 1), ("day", 1), ("user_id", 1)])
             db.conversation_days.create_index([("delivery", 1), ("day", 1)])
@@ -454,6 +458,7 @@ class MongoSignalStore:
                     "name": name,
                     "parent_phone": parent_phone,
                     "token_hash": token_hash,
+                    "last_app_login_at": now,
                     "updated_at": now,
                 },
                 "$setOnInsert": {"created_at": now},
