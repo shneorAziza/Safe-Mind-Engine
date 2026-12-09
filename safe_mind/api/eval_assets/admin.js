@@ -19,6 +19,7 @@
   };
   const dayStatusLabels = {normal: "תקין", flagged: "דגל", alert: "התרעה", baseline: "קו בסיס"};
   const numbers = new Intl.NumberFormat("he-IL", {maximumFractionDigits: 2});
+  const percentages = new Intl.NumberFormat("he-IL", {style: "percent"});
   const dollars = new Intl.NumberFormat("en-US", {
     style: "currency", currency: "USD", minimumFractionDigits: 4, maximumFractionDigits: 8,
   });
@@ -343,6 +344,9 @@
       (event.attempts || []).map(attempt => h("p", {className: "muted", key: attempt.attempt},
         "ניסיון ", number(attempt.attempt), " · טוקני קלט ", number(attempt.input_tokens),
         " · פלט ", number(attempt.output_tokens),
+        attempt.failure_code && h(React.Fragment, null, " · כשל ",
+          value(attempt.failure_stage + " / " + attempt.failure_code),
+          attempt.http_status != null && " · HTTP " + attempt.http_status),
         attempt.estimated_usd != null && h(React.Fragment, null, " · עלות משוערת ", usd(attempt.estimated_usd)))));
   }
 
@@ -401,10 +405,12 @@
   }
 
   function dayStatus(day, deviations) {
+    if (day.status === "incomplete" && day.coverage) return "low_coverage";
     if (day.status !== "finalized") return day.status;
     if (day.decision?.should_send_push) return "alert";
     if (deviations > 0) return "flagged";
-    if (day.is_baseline_day || day.decision?.reason === "insufficient_baseline" || !day.baseline) return "baseline";
+    if (day.is_baseline_day) return "baseline";
+    if (day.decision?.reason === "insufficient_baseline" || !day.baseline) return "finalized";
     return day.decision ? "normal" : "finalized";
   }
 
@@ -430,12 +436,19 @@
 
   function DayScores({day}) {
     const scores = day.finalized_scores || day.scores;
-    if (!scores) return h("p", {className: "muted"}, "אין ציונים ליום הזה.");
-    const saved = Boolean(day.finalized_scores);
+    const saved = Boolean(day.finalized_scores || day.coverage);
+    const missing = day.coverage?.missing || day.incomplete_reasons || {};
+    const reasons = {
+      processing_failed: "עיבוד נכשל", daily_conversation_limit: "דולג בגלל המכסה",
+      missing_at_deadline: "טרם התקבל ציון במועד הסגירה",
+    };
     return h(React.Fragment, null,
-      !saved && h("h4", null, "ממוצע זמני"),
-      h(ScoreRow, {scores, label: saved ? "ציונים יומיים שמורים" : "ציונים יומיים זמניים",
-        baseline: saved && !day.is_baseline_day ? day.baseline : null, deviations: day.deviations}));
+      Object.keys(missing).length > 0 && h("p", {className: "muted"},
+        Object.entries(missing).map(([code, count]) => numbers.format(count) + " " + (reasons[code] || code)).join(" · ")),
+      !scores && h("p", {className: "muted"}, "אין ציונים ליום הזה."),
+      scores && !saved && h("h4", null, "ממוצע זמני"),
+      scores && h(ScoreRow, {scores, label: saved ? "ציונים יומיים שמורים" : "ציונים יומיים זמניים",
+        baseline: day.finalized_scores && !day.is_baseline_day ? day.baseline : null, deviations: day.deviations}));
   }
 
   function DayRows({days, dayConversations}) {
@@ -457,10 +470,12 @@
           h("div", {className: "day-grid parent-day-row" + (active ? " expanded" : ""), "data-day": day.day},
             h("strong", null, value(date)),
             h("span", {className: "day-quantity"}, number(day.conversations),
-              h("span", {className: "visually-hidden"}, " שיחות")),
+              h("span", {className: "visually-hidden"}, " שיחות"),
+              day.coverage && h("small", {title: "כיסוי ציונים בסגירה"}, " · ",
+                value(percentages.format(day.coverage.scored / day.coverage.eligible)))),
             h("span", {className: "day-change"}, expandable && dayChange(deltas)),
             h("span", null, expandable && h("span", {className: "day-status " + status},
-              dayStatusLabels[status] || labels[status] || status)),
+              status === "low_coverage" ? "כיסוי נמוך" : dayStatusLabels[status] || labels[status] || status)),
             h("span", {className: "day-cost"}, expandable && h(React.Fragment, null,
               h("span", {className: "visually-hidden"}, "עלות יומית משוערת: "), dayCost(day.usage))),
             expandable && h("div", {className: "day-view-switch", role: "group", "aria-label": "תצוגת יום " + date},
@@ -484,7 +499,7 @@
     return h("section", {className: "parent-baseline", "aria-label": label},
       h("div", {className: "parent-baseline-heading"},
         h("h3", null, ready ? "ציוני קו הבסיס" : "קו הבסיס עדיין בבנייה"),
-        h("span", {className: "muted"}, value(baseline.complete_days + "/" + baseline.required_days), " ימים שלמים")),
+        h("span", {className: "muted"}, value(baseline.complete_days + "/" + baseline.required_days), " ימי בייסליין")),
       ready && h(ScoreRow, {scores: baseline.scores, label: "ציוני קו הבסיס"}));
   }
 

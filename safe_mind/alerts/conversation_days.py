@@ -18,7 +18,21 @@ def mean_scores(events: list[dict]) -> dict | None:
     return {key: sum(scores[key] for scores in scored) / len(scored) for key in SCORE_KEYS}
 
 
-def finalize_conversation_days(store: ConversationStore, now: datetime) -> dict:
+def score_coverage(events: list[dict]) -> dict:
+    missing = Counter(
+        {"skipped": "daily_conversation_limit", "failed": "processing_failed"}.get(
+            event["status"], "missing_at_deadline",
+        )
+        for event in events if event["status"] != "completed"
+    )
+    return {"eligible": len(events), "scored": len(events) - sum(missing.values()), "missing": dict(missing)}
+
+
+def has_sufficient_coverage(coverage: dict) -> bool:
+    return coverage["eligible"] > 0 and coverage["scored"] * 3 >= coverage["eligible"] * 2
+
+
+def finalize_conversation_days(store: ConversationStore, now: datetime, *, coverage_enabled: bool = False) -> dict:
     summary = {"finalized": 0, "incomplete": 0, "waiting": 0}
     latest_day = now.date() - timedelta(days=1 if now.time() >= time(0, 5) else 2)
     candidates = store.days.find({
@@ -36,17 +50,22 @@ def finalize_conversation_days(store: ConversationStore, now: datetime) -> dict:
         }, {"status": 1, "scores": 1}))
         if not events:
             continue
-        complete = all(event["status"] == "completed" for event in events)
-        if not complete and now < cutoff + timedelta(hours=26):
+        coverage = score_coverage(events)
+        complete = coverage["scored"] == coverage["eligible"]
+        needs_wait = "missing_at_deadline" in coverage["missing"] if coverage_enabled else not complete
+        if needs_wait and now < cutoff + timedelta(hours=26):
             waiting.add(user_id)
             summary["waiting"] += 1
             continue
+        qualifies = has_sufficient_coverage(coverage) if coverage_enabled else complete
         row = {
             "_id": candidate["_id"], "day": day_key, "user_id": user_id,
-            "status": "finalized" if complete else "incomplete",
+            "status": "finalized" if qualifies else "incomplete",
             "closed_at": now, "conversation_count": len(events),
         }
-        if complete:
+        if coverage_enabled:
+            row["coverage"] = coverage
+        if qualifies:
             row["scores"] = mean_scores(events)
             previous = store.days.find({
                 "user_id": user_id, "status": "finalized", "day": {"$lt": day_key},
@@ -60,12 +79,9 @@ def finalize_conversation_days(store: ConversationStore, now: datetime) -> dict:
             if decision.should_send_push:
                 row["delivery"] = "ready"
         else:
-            row["incomplete_reasons"] = dict(Counter(
-                {"skipped": "daily_conversation_limit", "failed": "processing_failed"}.get(
-                    event["status"], "missing_at_deadline",
-                )
-                for event in events if event["status"] != "completed"
-            ))
+            if coverage_enabled:
+                row["scores"] = mean_scores(events)
+            row["incomplete_reasons"] = coverage["missing"]
         saved = store.days.replace_one(
             {"_id": row["_id"], "status": "open", "revision": candidate["revision"]}, row,
         )
@@ -81,7 +97,7 @@ def daily_record_from_snapshot(row: dict) -> DailySignalRecord:
     return DailySignalRecord(
         id=row["_id"], child_user_id=UUID(row["user_id"]), day=date.fromisoformat(row["day"]),
         created_at=row["closed_at"], updated_at=row["closed_at"],
-        scores=row["scores"], message_count=row["conversation_count"],
+        scores=row["scores"], message_count=row.get("coverage", {}).get("scored", row["conversation_count"]),
     )
 
 

@@ -1,10 +1,10 @@
 import json
 import logging
-import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 
+from httpx import TransportError
 from openai import APIError, APIStatusError, NotFoundError, OpenAI
 from pydantic import ConfigDict, ValidationError
 
@@ -21,6 +21,12 @@ MAX_OUTPUT_TOKENS = 400
 TERMINAL = {"completed", "failed", "expired", "cancelled"}
 POLL_INTERVAL = timedelta(minutes=5)
 logger = logging.getLogger(__name__)
+PROVIDER_CODES = {
+    "batch_expired", "billing_hard_limit_reached", "content_filter", "context_length_exceeded",
+    "insufficient_quota", "internal_server_error", "invalid_api_key", "invalid_request_error",
+    "model_not_found", "rate_limit_exceeded", "request_timeout", "server_error",
+}
+INCOMPLETE_CODES = {"max_output_tokens", "max_messages", "content_filter", "steered"}
 
 INSTRUCTIONS = (
     "Rate the child's signals in this Hebrew or English conversation. "
@@ -68,27 +74,64 @@ def transcript_byte_budget(context_tokens: int) -> int:
 
 
 def _result(body: dict, mode: str) -> tuple[dict | None, dict]:
-    reported = body.get("usage") or {}
+    reported = _object(body.get("usage"))
     usage = {"model": body.get("model") or MODEL, "mode": mode}
     if isinstance(reported.get("input_tokens"), int) and isinstance(reported.get("output_tokens"), int):
-        cached_tokens = (reported.get("input_tokens_details") or {}).get("cached_tokens")
+        cached_tokens = _object(reported.get("input_tokens_details")).get("cached_tokens")
         usage.update(
             input_tokens=reported["input_tokens"], output_tokens=reported["output_tokens"],
             cached_input_tokens=cached_tokens if isinstance(cached_tokens, int) else 0,
         )
-    if body.get("status") != "completed":
-        return None, usage
+    status = body.get("status")
+    if status == "incomplete":
+        reason = _object(body.get("incomplete_details")).get("reason")
+        code = reason if isinstance(reason, str) and reason in INCOMPLETE_CODES else "response_incomplete"
+        return None, {**usage, "failure_stage": "model_response", "failure_code": code}
+    if status in ("failed", "cancelled"):
+        return None, {**usage, **_failure("provider_request", _object(body.get("error")).get("code"),
+                                          fallback=f"response_{status}")}
+    if status != "completed":
+        return None, {**usage, **_failure("result_import", fallback="invalid_response_status")}
     content = [
-        part for item in (body.get("output") or []) if item.get("type") == "message"
-        for part in (item.get("content") or [])
+        part for item in _objects(body.get("output")) if item.get("type") == "message"
+        for part in _objects(item.get("content"))
     ]
+    if any(part.get("type") == "refusal" for part in content):
+        return None, {**usage, **_failure("model_response", fallback="refusal")}
     if len(content) != 1 or content[0].get("type") != "output_text":
-        return None, usage
-    try:
-        scores = ConversationScores.model_validate_json(content[0].get("text") or "")
-    except ValidationError:
-        return None, usage
-    return (scores.model_dump() if scores.model_fields_set == set(SCORE_KEYS) else None), usage
+        return None, {**usage, **_failure("result_import", fallback="unexpected_output")}
+    raw = content[0].get("text")
+    if isinstance(raw, str):
+        try:
+            scores = ConversationScores.model_validate_json(raw)
+        except ValidationError as exc:
+            code = "invalid_json" if exc.errors(include_input=False)[0]["type"] == "json_invalid" else "invalid_scores"
+            return None, {**usage, **_failure("score_validation", fallback=code)}
+        if scores.model_fields_set == set(SCORE_KEYS):
+            return scores.model_dump(), usage
+    return None, {**usage, **_failure("score_validation", fallback="invalid_scores")}
+
+
+def _object(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _objects(value):
+    return (item for item in value if isinstance(item, dict)) if isinstance(value, list) else ()
+
+
+def _failure(stage: str, code=None, *, fallback: str, http_status=None) -> dict:
+    failure = {"failure_stage": stage, "failure_code": fallback}
+    if isinstance(code, str) and code in PROVIDER_CODES:
+        failure["failure_code"] = code
+    if type(http_status) is int and 400 <= http_status <= 599:
+        failure["http_status"] = http_status
+    return failure
+
+
+def _api_failure(stage: str, exc: APIError) -> dict:
+    status = exc.status_code if isinstance(exc, APIStatusError) else None
+    return _failure(stage, exc.code, fallback="http_error" if status else "transport_error", http_status=status)
 
 
 def _filename(job: dict) -> str:
@@ -110,9 +153,9 @@ def submit_batch(store: ConversationStore, job: dict, transcripts: dict[str, str
             purpose="batch", expires_after={"anchor": "created_at", "seconds": 172800},
         )
     except APIError as exc:
-        _log_batch_error("upload", exc)
+        failure = _record_submission_error(store, job, "uploading", "batch_upload", exc)
         if _rejected(exc):
-            _finish_job(store, job, [])
+            _finish_job(store, job, [], failure)
         metrics.increment("conversation.batch.upload_error")
         return False
     store.jobs.update_one(
@@ -134,21 +177,20 @@ def _create_batch(store: ConversationStore, job: dict, client: OpenAI) -> bool:
             metadata={"safemind_job": job["_id"]},
         )
     except APIError as exc:
-        _log_batch_error("create", exc)
+        failure = _record_submission_error(store, job, "creating", "batch_create", exc)
         if _rejected(exc):
-            _finish_job(store, job, [job["file_id"]])
+            _finish_job(store, job, [job["file_id"]], failure)
         metrics.increment("conversation.batch.create_error")
         return False
     store.mark_pending(job, batch.id)
     return True
 
 
-def _log_batch_error(stage: str, exc: APIError) -> None:
-    status = exc.status_code if isinstance(exc, APIStatusError) else None
-    code = exc.code
-    if not isinstance(code, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", code):
-        code = None
-    logger.warning("OpenAI Batch %s failed with HTTP %s (%s)", stage, status, code or type(exc).__name__)
+def _record_submission_error(store, job, status, stage, exc) -> dict:
+    failure = _api_failure(stage, exc)
+    store.jobs.update_one({"_id": job["_id"], "status": status}, {"$set": {"submission_failure": failure}})
+    logger.warning("Conversation submission failed: %s", failure)
+    return failure
 
 
 def _rejected(exc: APIError) -> bool:
@@ -162,25 +204,29 @@ def run_direct(store: ConversationStore, job: dict, transcripts: dict[str, str])
         try:
             request = request_body(transcripts[event_id], redacted=job.get("android", False))
             body = client.responses.create(**request).model_dump()
-        except APIError:
-            body = {}
-        store.finish_event(job, event_id, *_result(body, "direct"))
+        except APIError as exc:
+            scores, usage = None, {"model": MODEL, "mode": "direct", **_api_failure("provider_request", exc)}
+        else:
+            scores, usage = _result(body, "direct")
+        store.finish_event(job, event_id, scores, usage)
 
     with ThreadPoolExecutor(max_workers=min(len(job["attempts"]), 25)) as pool:
         list(pool.map(run, job["attempts"]))
     _finish_job(store, job, [])
 
 
-def _finish_job(store: ConversationStore, job: dict, files: list[str]) -> None:
+def _finish_job(store: ConversationStore, job: dict, files: list[str], failure: dict | None = None) -> None:
+    diagnostic = failure or _failure("result_import", fallback="missing_result")
     for event_id in job["attempts"]:
-        store.finish_event(job, event_id, None, {"model": MODEL, "mode": job["mode"]})
+        store.finish_event(job, event_id, None, {"model": MODEL, "mode": job["mode"], **diagnostic})
     store.jobs.update_one(
         {"_id": job["_id"], "status": {"$nin": ["cleanup", "done"]}},
         {"$set": {"status": "cleanup" if files else "done", "files_to_delete": files}},
     )
 
 
-def _consume_file(store: ConversationStore, job: dict, client: OpenAI, file_id: str) -> None:
+def _consume_file(store: ConversationStore, job: dict, client: OpenAI, file_id: str) -> bool:
+    malformed = False
     with client.files.with_streaming_response.content(file_id) as response:
         for line in response.iter_lines():
             if not line.strip():
@@ -189,15 +235,23 @@ def _consume_file(store: ConversationStore, job: dict, client: OpenAI, file_id: 
                 row = json.loads(line)
             except ValueError:
                 metrics.increment("conversation.batch.invalid_result_line")
+                malformed = True
                 continue
             event_id = row.get("custom_id") if isinstance(row, dict) else None
             if not isinstance(event_id, str) or event_id not in job["attempts"]:
+                malformed = True
                 continue
-            result = row.get("response") or {}
-            body = result.get("body") or {}
-            if result.get("status_code") != 200:
-                body = {**body, "status": "failed"}
-            store.finish_event(job, event_id, *_result(body, "batch"))
+            result = _object(row.get("response"))
+            body = _object(result.get("body"))
+            scores, usage = _result(body, "batch")
+            status = result.get("status_code")
+            if status != 200:
+                error = _object(row.get("error")) or _object(body.get("error"))
+                scores = None
+                usage.update(_failure("provider_request", error.get("code"),
+                                      fallback="batch_request_failed", http_status=status))
+            store.finish_event(job, event_id, scores, usage)
+    return malformed
 
 
 def _poll_job(store: ConversationStore, job: dict, client: OpenAI, now: datetime) -> None:
@@ -211,7 +265,8 @@ def _poll_job(store: ConversationStore, job: dict, client: OpenAI, now: datetime
             )
             _create_batch(store, {**job, "file_id": file.id}, client)
         elif now - job["created_at"].replace(tzinfo=UTC) >= timedelta(minutes=10):
-            _finish_job(store, job, [])
+            _finish_job(store, job, [], job.get("submission_failure") or
+                        _failure("batch_upload", fallback="upload_not_found"))
     elif state == "uploaded":
         _create_batch(store, job, client)
     elif state == "creating":
@@ -222,24 +277,31 @@ def _poll_job(store: ConversationStore, job: dict, client: OpenAI, now: datetime
         if batch:
             store.mark_pending(job, batch.id)
         elif now - job["created_at"].replace(tzinfo=UTC) >= timedelta(hours=26):
-            _finish_job(store, job, [job["file_id"]])
+            failure = job.get("submission_failure")
+            _finish_job(store, job, [job["file_id"]], failure if failure and failure.get("failure_stage") == "batch_create"
+                        else _failure("batch_create", fallback="batch_not_found"))
     elif state == "pending":
         try:
             batch = client.batches.retrieve(job["batch_id"])
         except NotFoundError:
             if now - job["created_at"].replace(tzinfo=UTC) < timedelta(hours=26):
                 raise
-            _finish_job(store, job, [job["file_id"]])
+            _finish_job(store, job, [job["file_id"]], _failure("batch_poll", fallback="batch_not_found"))
             return
         if batch.status in TERMINAL:
             files = [file_id for file_id in (batch.output_file_id, batch.error_file_id) if file_id]
+            failure = None if batch.status == "completed" else _failure("provider_request", fallback=f"batch_{batch.status}")
             # Process the successful output first. Failed rows cannot overwrite stored scores.
             for file_id in files:
                 try:
-                    _consume_file(store, job, client, file_id)
+                    if _consume_file(store, job, client, file_id):
+                        failure = _failure("result_import", fallback="invalid_result_line")
                 except NotFoundError:
                     metrics.increment("conversation.batch.missing_result_file")
-            _finish_job(store, job, [job["file_id"], *files])
+                    if now - job["created_at"].replace(tzinfo=UTC) < timedelta(hours=26):
+                        raise
+                    failure = _failure("result_import", fallback="result_file_not_found")
+            _finish_job(store, job, [job["file_id"], *files], failure)
     elif state == "cleanup":
         for file_id in job["files_to_delete"]:
             try:
@@ -266,9 +328,10 @@ def poll_conversation_jobs(store: ConversationStore, now: datetime) -> dict:
             return {"polled": polled, "poll_errors": failures}
         try:
             _poll_job(store, job, client, now)
-        except APIError:
+        except (APIError, TransportError) as exc:
             metric = "cleanup_error" if job["status"] == "cleanup" else "poll_error"
             metrics.increment(f"conversation.batch.{metric}")
+            logger.warning("Conversation Batch %s: %s", metric, type(exc).__name__)
             failures += 1
         polled += 1
         if (datetime.now(UTC) - now).total_seconds() > 240:

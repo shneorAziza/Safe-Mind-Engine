@@ -81,6 +81,7 @@ def event_view(event: dict) -> dict:
                 **{field: usage.get(field) for field in (
                     "model", "mode", "input_tokens", "output_tokens", "cached_input_tokens",
                 )},
+                **{field: usage[field] for field in ("failure_stage", "failure_code", "http_status") if field in usage},
             }
             for key, usage in sorted(event.get("usage", {}).items())
         ],
@@ -118,7 +119,8 @@ def day_views(
         progress = sum(record.day <= day for record in baseline_records)
         reference = baseline if progress == baseline_days else None
         decision = snapshot.get("decision")
-        finalized_scores = snapshot.get("scores")
+        coverage = snapshot.get("coverage")
+        finalized_scores = snapshot.get("scores") if status == "finalized" else None
         deviations = {}
         if (
             status == "finalized" and day not in calibration_days and decision
@@ -141,8 +143,10 @@ def day_views(
             "pending": len(items) - completed - failed - skipped,
             "incomplete_reasons": snapshot.get("incomplete_reasons", {}),
             "late": sum(item.get("alert_eligible") is False for item in items),
-            "scores": mean_scores(items), "finalized_scores": finalized_scores,
-            "finalized_count": snapshot.get("conversation_count") if status == "finalized" else None,
+            "scores": snapshot.get("scores") if coverage is not None else mean_scores(items),
+            "coverage": coverage, "finalized_scores": finalized_scores,
+            "finalized_count": (coverage["scored"] if coverage is not None else snapshot.get("conversation_count"))
+            if status == "finalized" else None,
             "baseline": reference, "baseline_progress": progress, "baseline_goal": baseline_days,
             "is_baseline_day": day in calibration_days,
             "decision": decision, "deviations": deviations, "delivery": snapshot.get("delivery"),

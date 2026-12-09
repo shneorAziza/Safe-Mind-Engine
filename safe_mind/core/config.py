@@ -53,6 +53,7 @@ class Settings(BaseSettings):
         default="legacy", alias="SAFE_MIND_CONVERSATION_MODE",
     )
     conversation_daily_limit: int = Field(default=50, ge=1, alias="SAFE_MIND_CONVERSATION_DAILY_LIMIT")
+    conversation_coverage_enabled: bool = Field(default=False, alias="SAFE_MIND_CONVERSATION_COVERAGE_ENABLED")
     conversation_app_grouping: bool = Field(default=False, alias="SAFE_MIND_CONVERSATION_APP_GROUPING")
     conversation_app_context_tokens: int = Field(
         default=LUNA_CONTEXT_TOKENS, ge=8192, le=LUNA_CONTEXT_TOKENS,

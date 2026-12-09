@@ -118,6 +118,27 @@ def test_long_context_cost_uses_provider_usage_per_attempt():
     assert estimated_cost(usage) == pytest.approx((270_000 * .10 + 3000 * .01 + 100 * .375) / 1e6)
 
 
+def test_late_result_does_not_change_saved_coverage_or_decision(replica_store):
+    user_id = str(uuid4())
+    keys = [uuid4().hex for _ in range(3)]
+    job = replica_store.reserve(user_id, dict.fromkeys(keys, NOW), "batch", NOW, 50)
+    usage = {"model": conversations.MODEL, "mode": "batch"}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(lambda key: replica_store.finish_event(job, key, SCORES, usage), keys[:2])) == [None, None]
+    cutoff = alert_cutoff(DAY)
+    assert finalize_conversation_days(replica_store, cutoff, coverage_enabled=True)["waiting"] == 1
+    assert finalize_conversation_days(replica_store, cutoff + timedelta(hours=26), coverage_enabled=True)["finalized"] == 1
+    closed = replica_store.days.find_one({"user_id": user_id})
+    assert closed["coverage"] == {"eligible": 3, "scored": 2, "missing": {"missing_at_deadline": 1}}
+    replica_store.finish_event(job, keys[2], dict.fromkeys(SCORE_KEYS, 8), usage)
+    replica_store.finish_event(job, keys[2], None, usage)
+    assert replica_store.days.find_one({"user_id": user_id}) == closed
+    summary = usage_report(replica_store, user_id, DAY, DAY)["days"][0]
+    assert summary["completed"] == 3
+    assert summary["coverage"] == closed["coverage"]
+    assert summary["scores"] == SCORES
+
+
 def test_android_batch_ack_quota_overlap_and_incomplete_days(monkeypatch, replica_store, android_client):
     http, user_id = android_client
     monkeypatch.setattr(settings, "conversation_daily_limit", 1)

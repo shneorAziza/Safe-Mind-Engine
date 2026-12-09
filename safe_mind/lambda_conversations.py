@@ -14,7 +14,9 @@ def handler(event, context):
     now = datetime.now(UTC)
     summary = {
         **poll_conversation_jobs(store, now),
-        **finalize_conversation_days(store, datetime.now(UTC)),
+        **finalize_conversation_days(
+            store, datetime.now(UTC), coverage_enabled=settings.conversation_coverage_enabled,
+        ),
     }
     oldest = store.jobs.find_one(
         {"status": {"$nin": ["cleanup", "done"]}}, sort=[("created_at", 1)],

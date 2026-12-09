@@ -1,6 +1,6 @@
 # SafeMind Project Status
 
-Last updated 2026-11-30
+Last updated 2026-12-09
 
 This is the current handoff. Update it at the end of every session with the
 implementation, verification and deployment state. Keep durable design rules
@@ -8,6 +8,83 @@ in [AI_AGENT_CONTEXT.md](AI_AGENT_CONTEXT.md) and rollout instructions in the
 [AWS runbook](../deploy/aws/README.md).
 
 ## Production
+
+- On 2026-12-09, deployed API version 6 with a console-only correction for
+  coverage percentages, missing-reason counts and baseline badges. The image
+  digest is `sha256:1a62c083e36ef028e54e5c46d8a3f5b7c984bccf3349b549d493d4e29457b667`.
+  Private and public readiness, console, access-control and asset checksum
+  checks passed. Both workers continue to use the version 5 image with coverage
+  enabled on the conversation worker. Version 5 is the API rollback target.
+  In a separate, approved transaction scoped to one device, reclassified
+  eight legacy incomplete days as finalized, recorded coverage on one day
+  below the threshold, and completed the 10-day baseline. The transaction
+  preserved already-finalized snapshots and queued zero historical alerts.
+  Authenticated production timeline readback confirmed the full baseline,
+  saved coverage on the reviewed days and zero historical alert deliveries.
+  Before committing the release source, a read-only check reconfirmed API
+  version 6, active conversation coverage and public readiness HTTP 200.
+  No deployment or test suite run was performed during the source handoff.
+
+- On 2026-12-09, deployed conversation diagnostics in `safe-mind-api:prod`
+  version 5 and updated both workers to image
+  `sha256:0b9d82a73fe4346db0265488174b47433a498a01ab7fd8be3ee17110115e0ac3`.
+  Version 4 remains available for API rollback. Private and public readiness,
+  console shell, diagnostic asset and auth rejection checks passed. The public
+  authenticated timeline and day details passed. Both worker stacks completed
+  and CloudWatch showed successful scheduled runs with coverage off. After
+  read-only historical comparison, enabled `CoverageEnabled=true` on the
+  conversation worker at 10:36:58 UTC. The five-minute schedule and its existing
+  alert-delivery settings were verified. The first scheduled run with coverage
+  enabled finalized two days, recorded zero polling errors and sent zero
+  WhatsApp messages. Historical records were left intact.
+  The comparison found 11 of 12 closed days would qualify, the first 10 would
+  complete calibration on December 6, and neither policy had an alert decision
+  in that history. It used saved numeric scores without calling OpenAI or
+  invoking delivery. Historical correction was deferred to a separate operation.
+
+- On 2026-12-09, a read-only investigation cross-checked production MongoDB,
+  the authenticated team timeline API, OpenAI Batch metadata and CloudWatch.
+  The reviewed timeline had 103 scored units and 19 failed units across
+  14 days with activity. Three days finalized, nine closed incomplete with
+  `processing_failed`, and two remained open. No units were skipped for quota
+  or marked late. All 19 failures remained on their first attempt. OpenAI
+  counted 17 requests as completed and two as failed inside terminal batches.
+  Three failures hit the old 200-token cap. All 13 later failures with measured
+  usage used 99–205 output tokens against the current 400-token cap. All 19
+  referenced output or error files returned 404. The importer keeps status and
+  usage but discards response diagnostics, preventing exact attribution from
+  retained data. Future diagnosis needs sanitized response and import reason
+  codes before file cleanup.
+  `safe-mind-api:prod` remained on version 4 and the conversation worker used
+  the same November 30 image. Starting December 8 UTC, 410 CloudWatch worker
+  summaries had zero poll errors, and no timeout entries matched the check.
+  Production application records, settings and deployments were unchanged.
+  No model requests, retries or messages were initiated.
+  A follow-up read-only calculation found that an illustrative two-thirds
+  score-coverage threshold would have qualified 11 of the 12 closed days in
+  this snapshot, compared with three under the all-scores rule. This is a
+  pilot proposal, with historical recalculation and alert decisions to be
+  evaluated without delivery before adopting the rule. Production was not
+  queried again in this follow-up.
+
+- On 2026-12-06, a read-only AWS check confirmed that `safe-mind-api:prod`
+  remains on version 4 with the November 30 image. Its source still uses the
+  original seven scores, including `risk`. Meta confirmed all three approved
+  Hebrew WhatsApp templates. OpenAI's published standard retention policy
+  still lists Batch as ineligible for Zero Data Retention. Account-specific
+  OpenAI retention settings were not inspected. No application changes,
+  deployments, test runs, model requests or messages were made.
+
+- On 2026-12-03, a read-only AWS check confirmed that API Gateway targets
+  `safe-mind-api:prod`, still on version 4 with the November 30 image digest.
+  Batch mode, Android grouping and the phone allowlist are active. Both worker
+  schedules remain enabled at five-minute intervals. The conversation schedule
+  passes `send_alerts: true`; the API selects `safe_mind_parent_alert_v2`.
+  Public readiness reported production MongoDB storage healthy. No new model
+  requests, file deletions or WhatsApp deliveries were exercised.
+  A follow-up read of AWS worker settings and Meta confirmed the active trend,
+  availability and verification templates and their approved Hebrew wording.
+  No messages were sent and no settings changed.
 
 - On 2026-11-30, deployed the compact team console and the 400-token
   conversation output cap. The public `safe-mind-api:prod` alias points
@@ -108,6 +185,20 @@ in [AI_AGENT_CONTEXT.md](AI_AGENT_CONTEXT.md) and rollout instructions in the
 
 ## Staging
 
+- The console correction and scoped historical update used synthetic checks and
+  a private Lambda candidate. No separate AWS staging deployment was made.
+
+- No separate AWS staging deployment was made for the conversation diagnostics
+  release. The MongoDB checks used a disposable local replica set, and the
+  published Lambda candidate was smoke-tested privately before cutover.
+
+- Staging was unchanged on 2026-12-09 and was not checked during the production
+  investigation.
+
+- The 2026-12-06 AWS inventory found only the production SafeMind API and
+  workers in the checked account and region. The API has only its default
+  stage. No separate staging API or worker was found.
+
 - No separate staging deployment was performed for version 4. The candidate
   was tested locally and invoked privately on the production Lambda before
   the public alias moved.
@@ -125,6 +216,39 @@ in [AI_AGENT_CONTEXT.md](AI_AGENT_CONTEXT.md) and rollout instructions in the
   `UTILITY`. Implementation and deployment were unchanged by this check.
 
 ## Implemented locally
+
+- On 2026-12-09, checked the console correction with JavaScript syntax and
+  rendered-element fixtures covering percentages, missing counts, and baseline
+  and low-coverage statuses. A disposable local MongoDB replica set verified
+  the scoped historical transaction, a repeat run, unchanged finalized records,
+  and zero queued deliveries. The full suite was not rerun for this follow-up.
+
+- On 2026-12-09, implemented optional two-thirds score coverage for daily
+  closure and per-attempt diagnostics for Batch and Direct. Open-day revisions
+  serialize score updates with closure. The team console shows saved coverage,
+  missing reasons and sanitized attempt details. The Android contract and input
+  retention policy were preserved. The historical comparison command reads only
+  saved scores and never invokes delivery. All 133 tests passed against an
+  isolated MongoDB 8 replica set with mocked providers. Ruff, JavaScript syntax,
+  whitespace and offline Lambda handler imports passed. CloudFormation validated
+  the conversation worker template, including the default-off flag.
+
+- The 2026-12-09 investigation and recommendation changed only this handoff.
+  Local synthetic responses confirmed that a provider incomplete response,
+  model refusal and invalid score schema collapse to the same failure and
+  usage record. The test suite was not run. Proposed implementation work is
+  to record sanitized per-attempt codes before Batch cleanup, support bounded
+  replay for recoverable failures while retaining input on-device under an
+  explicit retention policy, and evaluate coverage-based day closing.
+
+- On 2026-12-03, reviewed the December technical specification in read-only
+  mode. The application and deployments were unchanged. Nine alert-engine and
+  redaction tests passed. The full suite was not rerun. The review identified
+  wording gaps around per-request Android grouping, Batch file retention and
+  cleanup, the seven deployed scores, incomplete-day timing, CRM activity
+  versus Ping-only notifications, and access revocation versus full deletion.
+  Android release behavior, external consent and questionnaire workflows,
+  third-party reporting, and any roadmap commitments await owner confirmation.
 
 - On 2026-11-30, stopped the local team console preview and verified that
   TCP port 8077 was closed on both loopback addresses. The isolated

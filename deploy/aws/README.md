@@ -142,6 +142,19 @@ If the API image itself must be rolled back, restore the previous digest and its
 compatible environment. Keep the conversation worker available for any jobs and
 file cleanup still pending from this release.
 
+### Coverage-based day closing
+
+`CoverageEnabled` defaults to `false`. Deploy per-attempt diagnostics with that
+value first. Compare coverage and historical alert decisions against stored
+scores using `python -m scripts.compare_conversation_coverage --parent-id UUID`
+from the repository root with the intended MongoDB environment. This command
+only reads MongoDB and uses the alert engine without invoking delivery. Legacy
+incomplete days in its comparison use the currently available eligible scores.
+Enable `CoverageEnabled=true` on the conversation worker after reviewing the
+comparison and checking the new deployment. The setting applies when closing
+open days. Disabling it again restores the all-scores rule for future closes.
+Closed snapshots remain immutable under both settings.
+
 ### Enable trend alerts in the next production release
 
 Use `conversation-worker.production-parameters.json` when preparing the
