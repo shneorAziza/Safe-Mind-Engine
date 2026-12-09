@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
+import logging
 from time import perf_counter
 
 from fastapi import FastAPI, Request
@@ -16,6 +17,7 @@ from safe_mind.core.config import settings, validate_production_settings
 from safe_mind.core.metrics import metrics
 from safe_mind.storage.factory import get_signal_store
 
+logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -31,6 +33,8 @@ def create_app() -> FastAPI:
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):
         path = request.url.path
+        if path == "/v1/app/messages":
+            request.state.ingest_failure = "invalid_payload"
         if path in {
             "/v1/app/messages", "/v1/app/ping", "/v1/auth/start", "/v1/auth/verify",
             "/v1/ingest/messages",
@@ -49,6 +53,12 @@ def create_app() -> FastAPI:
     async def record_http_metrics(request: Request, call_next):
         started_at = perf_counter()
         response = await call_next(request)
+        if request.method == "POST" and request.url.path == "/v1/app/messages" and response.status_code in (401, 403, 422, 429):
+            code = getattr(request.state, "ingest_failure", None) or {
+                401: "invalid_auth", 403: "access_or_device_denied", 422: "invalid_payload", 429: "daily_conversation_limit",
+            }[response.status_code]
+            metrics.increment(f"conversation.ingest.{code}")
+            logger.warning("Conversation ingestion rejected: %s (HTTP %d)", code, response.status_code)
         if request.url.path.startswith(("/admin/api", "/eval/")):
             response.headers["Cache-Control"] = "no-store"
         elapsed_ms = (perf_counter() - started_at) * 1000

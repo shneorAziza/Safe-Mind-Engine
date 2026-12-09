@@ -56,6 +56,11 @@ contain no clinical diagnosis.
 - Build the Batch payload in memory. The API submits work and the scheduled
   worker imports results, cleans provider files and finalizes eligible days.
   Preserve idempotency across retries, concurrent requests and partial failures.
+  Keep allowlisted failure stages and codes in each attempt's operational
+  metadata before cleaning up files. Reconcile uncertain submissions before
+  creating new work. Re-read a transiently interrupted result without changing
+  outcomes already recorded. Ingestion rejections before reservation have no
+  provider attempt and are logged with a fixed code.
 - Keep conversation event, job, quota, day and Eval run records separate
   from the legacy message score, daily signal and baseline records. Treat
   saved finalized days as immutable. Use explicit statuses for waiting,
@@ -71,13 +76,16 @@ distress metrics can count as deviations in their respective directions.
 - For conversation scoring, average the seven metrics with equal weight per
   eligible conversation. Group scores by conversation date and usage by
   intake date, both in UTC. Treat partial averages as provisional.
-- Eligibility closes at 00:05 UTC on the following day. The worker waits for
-  all eligible scores and closes a day as incomplete if scores remain missing
-  26 hours after that cutoff. Exclude incomplete days from baseline and alert
-  decisions. Show late arrivals in history only.
-  Eligible skipped and failed units count as missing scores. Preserve the
-  reason when closing the day as incomplete.
-- Use the first 10 complete signal days for the fixed baseline vector. Empty
+- Eligibility closes at 00:05 UTC on the following day. With coverage-based
+  closing enabled, close when all eligible units settle or 26 hours after the
+  cutoff. A day qualifies if at least two-thirds of eligible units have scores.
+  Save qualifying and low-coverage days with the scored and eligible counts,
+  missing reasons and available mean. Failed and skipped units count toward
+  the eligible total. Low-coverage days are excluded from alert decisions
+  and the baseline. Results imported after closure appear only in history.
+  With coverage disabled, day closing retains the all-scores rule and waits
+  up to 26 hours for any missing score.
+- Use the first 10 qualifying signal days for the fixed baseline vector. Empty
   days do not count. Use the shared deterministic engine to compare subsequent
   days and keep a separate streak per metric. The default alert rule requires
   at least three metrics to each reach a three-day deviation streak on the

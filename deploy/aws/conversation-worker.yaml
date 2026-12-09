@@ -32,6 +32,10 @@ Parameters:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
+  CoverageEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
   WhatsAppAccessTokenSecret:
     Type: String
     Default: safe-mind/prod/whatsapp-access-token
@@ -72,6 +76,7 @@ Resources:
           SAFE_MIND_MONGODB_URI: !Sub '{{resolve:secretsmanager:${MongoUriSecret}:SecretString}}'
           OPENAI_API_KEY: !Sub '{{resolve:secretsmanager:${OpenAIKeySecret}:SecretString}}'
           SAFE_MIND_EVAL_AUTO_DELIVERY: !Ref EvalAutoDelivery
+          SAFE_MIND_CONVERSATION_COVERAGE_ENABLED: !Ref CoverageEnabled
           SAFE_MIND_WHATSAPP_ACCESS_TOKEN: !If
             - AlertsEnabled
             - !Sub '{{resolve:secretsmanager:${WhatsAppAccessTokenSecret}:SecretString}}'

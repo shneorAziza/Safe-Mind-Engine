@@ -164,8 +164,14 @@ class ConversationStore:
                 })
             self.events.insert_many(events, session=session)
         if retry:
+            retry_filter = {"_id": {"$in": [f"{user_id}:{key}" for key in retry]}}
+            retry_days = self.events.distinct("day", {**retry_filter, "alert_eligible": True}, session=session)
+            self.days.update_many(
+                {"user_id": user_id, "day": {"$in": retry_days}, "status": "open"},
+                {"$inc": {"revision": 1}}, session=session,
+            )
             self.events.update_many(
-                {"_id": {"$in": [f"{user_id}:{key}" for key in retry]}},
+                retry_filter,
                 {"$set": {"status": "submitting", "attempt": 2, "job_id": job_id}},
                 session=session,
             )
@@ -196,16 +202,23 @@ class ConversationStore:
         self, job: dict, event_id: str, scores: dict | None, usage: dict,
     ) -> None:
         attempt = job["attempts"][event_id]
-        self.events.update_one(
-            {
+        def finish(session):
+            event = self.events.find_one_and_update({
                 "_id": f"{job['user_id']}:{event_id}", "job_id": job["_id"],
                 "status": {"$in": ["submitting", "pending"]},
             },
             {"$set": {
                 "status": "completed" if scores is not None else "failed",
                 "scores": scores, f"usage.attempt_{attempt}": usage,
-            }},
-        )
+            }}, projection={"day": 1, "alert_eligible": 1}, session=session)
+            if event and event.get("alert_eligible"):
+                self.days.update_one(
+                    {"_id": f"{job['user_id']}:{event['day']}", "status": "open"},
+                    {"$inc": {"revision": 1}}, session=session,
+                )
+
+        with self.db.client.start_session() as session:
+            session.with_transaction(finish)
 
     def mark_pending(self, job: dict, batch_id: str) -> None:
         # Persist the provider reference first so a crash cannot lose an accepted batch.

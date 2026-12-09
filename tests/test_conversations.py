@@ -8,6 +8,8 @@ from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
+from httpx import ReadTimeout
+from openai import BadRequestError
 from fastapi.testclient import TestClient
 
 from safe_mind import lambda_conversations
@@ -102,6 +104,53 @@ def test_unknown_batch_submission_is_reconciled_without_creating_a_second_batch(
     client.batches.create.assert_not_called()
 
 
+@pytest.mark.parametrize(("stage", "job_status"), [("batch_upload", "uploading"), ("batch_create", "uploaded")])
+def test_batch_submission_rejection_persists_stage_before_cleanup(monkeypatch, stage, job_status):
+    from httpx import Request, Response
+
+    store = Mock()
+    client = Mock()
+    error = BadRequestError(
+        "private provider message",
+        response=Response(400, request=Request("POST", "https://example.test")),
+        body={"code": "billing_hard_limit_reached"},
+    )
+    job = {"_id": "job", "status": job_status, "attempts": {"one": 1}, "mode": "batch", "file_id": "file"}
+    if job_status == "uploading":
+        client.files.create.side_effect = error
+        monkeypatch.setattr(conversations, "conversation_client", lambda: client)
+        assert not conversations.submit_batch(store, job, {"one": "Synthetic"})
+    else:
+        client.batches.create.side_effect = error
+        assert not conversations._create_batch(store, job, client)
+    store.finish_event.assert_called_once_with(job, "one", None, {
+        "model": conversations.MODEL, "mode": "batch", "failure_stage": stage,
+        "failure_code": "billing_hard_limit_reached", "http_status": 400,
+    })
+
+
+def test_polling_interrupted_result_stream_does_not_queue_cleanup(monkeypatch):
+    store = Mock()
+    client = Mock()
+    job = {"_id": "job", "status": "pending", "batch_id": "batch", "file_id": "input",
+           "attempts": {"one": 1}, "mode": "batch"}
+    store.jobs.find_one_and_update.side_effect = [job, None]
+    client.batches.retrieve.return_value = SimpleNamespace(status="completed", output_file_id="out", error_file_id=None)
+
+    def interrupted():
+        yield json.dumps({"custom_id": "one", "response": {"status_code": 429,
+                          "body": {"error": {"code": "rate_limit_exceeded", "message": "private"}}}})
+        raise ReadTimeout("private transport details")
+
+    client.files.with_streaming_response.content.return_value = nullcontext(SimpleNamespace(iter_lines=interrupted))
+    monkeypatch.setattr(conversations, "conversation_client", lambda: client)
+    assert conversations.poll_conversation_jobs(store, datetime.now(UTC)) == {"polled": 1, "poll_errors": 1}
+    usage = store.finish_event.call_args.args[-1]
+    assert usage["failure_stage"] == "provider_request" and usage["failure_code"] == "rate_limit_exceeded"
+    assert usage["http_status"] == 429
+    store.jobs.update_one.assert_not_called()
+
+
 def test_daily_finalizer_waits_for_complete_input_then_weights_each_conversation_equally():
     store = Mock()
     user_id = str(uuid4())
@@ -120,6 +169,40 @@ def test_daily_finalizer_waits_for_complete_input_then_weights_each_conversation
     assert snapshot["scores"] == _scores(5)
     assert snapshot["decision"]["reason"] == "insufficient_baseline"
     assert "delivery" not in snapshot
+
+
+@pytest.mark.parametrize(("scored", "total", "status"), [(9, 10, "finalized"), (2, 3, "finalized"), (1, 2, "incomplete")])
+def test_coverage_closes_terminal_days_at_cutoff(scored, total, status):
+    store = Mock()
+    user_id = str(uuid4())
+    day = "2026-10-09"
+    candidate = {"_id": f"{user_id}:{day}", "day": day, "user_id": user_id, "revision": 2}
+    store.days.find.return_value.sort.side_effect = [[candidate], []]
+    store.events.find.return_value = (
+        [{"status": "completed", "scores": _scores(4)}] * scored + [{"status": "failed"}] * (total - scored)
+    )
+    now = datetime(2026, 10, 10, 0, 5, tzinfo=UTC)
+    assert finalize_conversation_days(store, now, coverage_enabled=True)[status] == 1
+    snapshot = store.days.replace_one.call_args.args[1]
+    assert snapshot["coverage"] == {"eligible": total, "scored": scored, "missing": {"processing_failed": total - scored}}
+    assert snapshot["scores"] == _scores(4)
+    assert ("decision" in snapshot) == (status == "finalized")
+
+
+@pytest.mark.parametrize(("body", "stage", "code"), [
+    ({"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}, "model_response", "max_output_tokens"),
+    ({"status": "completed", "output": [{"type": "message", "content": [{"type": "refusal", "refusal": "private"}]}]},
+     "model_response", "refusal"),
+    ({"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": "{\"risk\":1}"}]}]},
+     "score_validation", "invalid_scores"),
+    ({"status": "failed", "error": {"code": "unrecognized_private_value"}}, "provider_request", "response_failed"),
+    ({"status": "completed", "output": [None]}, "result_import", "unexpected_output"),
+])
+def test_score_attempt_records_only_sanitized_failures(body, stage, code):
+    scores, usage = conversations._result({**body, "usage": {"input_tokens": 200, "output_tokens": 50}}, "batch")
+    assert scores is None
+    assert usage == {"model": conversations.MODEL, "mode": "batch", "input_tokens": 200, "output_tokens": 50,
+                     "cached_input_tokens": 0, "failure_stage": stage, "failure_code": code}
 
 
 @pytest.mark.parametrize("accepted", [True, False])
