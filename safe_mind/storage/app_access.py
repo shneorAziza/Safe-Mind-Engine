@@ -102,6 +102,67 @@ class AppAccessStore:
 
         return self._transaction(reconcile)
 
+    def create_challenge(self, phone: str, approval: str, **challenge) -> bool:
+        # OTP delivery happens outside MongoDB and may overlap a profile purge.
+        def create(session):
+            if self.approval(phone, session=session) != approval:
+                return False
+            self.store.create_login_challenge(**challenge, access_approval=approval, session=session)
+            return True
+
+        return self._transaction(create)
+
+    def purge(self, phone: str, approval_id: str) -> dict | None:
+        def purge_profile(session):
+            removed = self.db.app_phone_allowlist.delete_one(
+                {"_id": phone, "approval_id": approval_id}, session=session,
+            )
+            if not removed.deleted_count:
+                return None
+
+            def matching_phones(collection):
+                return [raw for raw in collection.distinct("parent_phone", session=session)
+                        if normalize_access_phone(raw) == phone]
+
+            users = self.db.app_users
+            challenges = self.db.app_login_challenges
+            ids = users.distinct("child_user_id", {
+                "parent_phone": {"$in": matching_phones(users)},
+            }, session=session)
+            child = {"child_user_id": {"$in": ids}}
+            challenges.delete_many({"$or": [
+                child, {"parent_phone": {"$in": matching_phones(challenges)}},
+                {"access_approval": approval_id},
+            ]}, session=session)
+            for collection in (self.db.message_events, self.db.daily_signal_scores,
+                               self.db.parent_alert_decisions, self.db.user_baselines,
+                               self.db.next_integration_mappings, users):
+                collection.delete_many(child, session=session)
+
+            owned = {"user_id": {"$in": ids}, "scope": {"$ne": "eval"}}
+            self.db.conversation_days.delete_many(owned, session=session)
+            self.db.conversation_events.delete_many(owned, session=session)
+            for uid in ids:
+                # These collections encode the UUID and a colon in the primary key.
+                prefix = {"_id": {"$regex": "^" + re.escape(uid + ":")}}
+                self.db.conversation_android_messages.delete_many(prefix, session=session)
+                self.db.conversation_quotas.delete_many(prefix, session=session)
+
+            jobs = self.db.conversation_jobs
+            jobs.delete_many({**owned, "status": {"$in": ["done", "direct"]}}, session=session)
+            # Retain only random provider lookup keys until the worker deletes the files.
+            pending = 0
+            for job in jobs.find(owned, session=session):
+                cleanup = {key: job[key] for key in (
+                    "_id", "created_at", "batch_id", "file_id", "files_to_delete",
+                ) if key in job}
+                cleanup.update(status="purging", previous_status=job["status"], next_check_at=datetime.now(UTC))
+                jobs.replace_one({"_id": job["_id"]}, cleanup, session=session)
+                pending += 1
+            return {"deleted_devices": len(ids), "pending_cleanup": pending}
+
+        return self._transaction(purge_profile)
+
     def verify(self, phone: str | None, *, token_hash: str, **challenge) -> tuple[bool, AppUser | None]:
         def verify(session):
             approval = self.approval(phone, session=session)

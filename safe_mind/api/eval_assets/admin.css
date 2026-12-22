@@ -100,7 +100,9 @@ main { width: min(100%, 1460px); min-width: 0; margin-inline: auto; padding: var
 .row-menu summary { list-style: none; display: grid; place-items: center; width: 44px; min-height: 44px; border-radius: var(--s2); cursor: pointer; font-weight: 800; font-size: 20px; }
 .row-menu summary::-webkit-details-marker { display: none; }
 .row-menu summary:hover, .row-menu[open] summary { background: var(--bg); }
-.row-menu button { position: absolute; z-index: 2; inset-inline-end: 0; white-space: nowrap; background: var(--paper); border: 1px solid var(--line); box-shadow: 0 6px 14px #1d28231a; padding-inline: var(--s3); }
+.row-menu-options { position: absolute; z-index: 2; inset-inline-end: 0; display: grid; width: max-content; padding: 4px; background: var(--paper); border: 1px solid var(--line); border-radius: var(--s2); box-shadow: 0 6px 14px #1d28231a; }
+.row-menu-options button { text-align: start; justify-content: flex-start; padding-inline: var(--s3); }
+.row-menu-options button:hover { background: var(--bg); }
 .eval-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s1) var(--s3); border-block-end: 1px solid var(--line); }
 .eval-tabs { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .eval-tabs a { display: inline-flex; align-items: center; min-height: var(--control-height); color: var(--muted); text-decoration: none; padding-inline: var(--s2); border-block-end: 2px solid transparent; }

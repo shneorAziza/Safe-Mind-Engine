@@ -248,6 +248,14 @@ def remove_parent(approval_id: UUID) -> dict:
     return {"revoked_devices": get_app_access().remove(row["_id"], approval_id=approval_id.hex)}
 
 
+@api.post("/parents/{approval_id}/purge")
+def purge_parent(approval_id: UUID, confirmation: PhoneRequest) -> dict:
+    result = get_app_access().purge(confirmation.normalized(), approval_id.hex)
+    if result is None:
+        raise HTTPException(409, "מספר הטלפון אינו תואם או שהפרופיל השתנה. יש לרענן ולבדוק שוב.")
+    return result
+
+
 def _check_device(approval_id: UUID, uid: UUID) -> str:
     row = _approval(approval_id)
     device = get_app_access().store.get_app_user_by_child_user_id(uid)

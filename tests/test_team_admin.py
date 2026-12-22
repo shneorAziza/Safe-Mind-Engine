@@ -16,7 +16,7 @@ from safe_mind.api import (
 )
 from safe_mind.core.config import settings
 from safe_mind.main import create_app
-from safe_mind.storage.conversations import ConversationStore
+from safe_mind.storage.conversations import AppSessionExpired, ConversationStore
 from safe_mind.storage.mongo_store import MongoSignalStore
 
 ORIGIN = "https://team.test"
@@ -81,6 +81,148 @@ def _login(http):
     })
     assert response.status_code == 200
     assert {"HttpOnly", "Secure", "SameSite=lax"} <= set(response.headers["set-cookie"].split("; "))
+
+
+def test_purge_is_confirmed_scoped_and_cannot_repopulate_from_late_work(team):
+    http, store, legacy = team
+    db = store.db
+    access = app_access.get_app_access(legacy)
+    access.add(PHONE, "Synthetic")
+    approval = access.approval(PHONE)
+    path = f"{PARENTS}/{approval}/purge"
+    other = "+12025550101"
+    access.add(other)
+    now = datetime.now(UTC)
+    ids = [str(uuid4()) for _ in range(3)]
+    collections = [db.message_events, db.daily_signal_scores, db.user_baselines,
+                   db.next_integration_mappings, db.parent_alert_decisions]
+    for i, phone in enumerate([PHONE, "0012025550100", other]):
+        uid = ids[i]
+        legacy.upsert_app_user(child_user_id=uid, device_id=uuid4(), external_device_id=str(i),
+                               name="Test", parent_phone=phone, token_hash=str(i) * 64)
+        for collection in collections:
+            collection.insert_one({"child_user_id": uid, "event_id": str(uuid4()), "day": "2026-01-01"})
+        store.android_messages.insert_one({"_id": uid + ":turn"})
+        store.quotas.insert_one({"_id": uid + ":2026-01-01", "used": 1})
+        store.days.insert_one({"user_id": uid, "day": "2026-01-01", "delivery": "ready"})
+        store.events.insert_one({"user_id": uid})
+        store.jobs.insert_one({"user_id": uid, "status": "done"})
+        db.app_login_challenges.insert_one({"id": str(i), "parent_phone": phone})
+    store.events.insert_one({"user_id": ids[0], "scope": "eval"})
+    event = str(uuid4())
+    job = store.reserve(ids[0], {event: now}, "batch", now, 50, token_hash="0" * 64)
+    store.jobs.update_one({"_id": job["_id"]}, {"$set": {
+        "status": "pending", "file_id": "input", "batch_id": "batch",
+    }})
+    assert http.post(path, headers=HEADERS, json={"phone": PHONE}).status_code == 401
+    _login(http)
+    assert http.post(path, json={"phone": PHONE}).status_code == 403
+    assert http.post(path, headers=HEADERS, json={"phone": other}).status_code == 409
+    assert db.app_users.count_documents({}) == 3
+    assert http.post(path, headers=HEADERS, json={"phone": PHONE}).json() == {
+        "deleted_devices": 2, "pending_cleanup": 1,
+    }
+    assert not access.approval(PHONE) and access.approval(other)
+    assert not access.create_challenge(PHONE, approval)
+    assert db.app_login_challenges.distinct("parent_phone") == [other]
+    for collection in [*collections, db.app_users]:
+        assert collection.distinct("child_user_id") == [ids[2]]
+    for collection in [store.quotas, store.android_messages]:
+        assert all(row["_id"].startswith(ids[2] + ":") for row in collection.find())
+        assert collection.count_documents({}) == 1
+    assert store.days.distinct("user_id") == [ids[2]]
+    assert store.events.count_documents({"scope": "eval"}) == 1
+    assert store.events.distinct("user_id", {"scope": {"$ne": "eval"}}) == [ids[2]]
+    assert store.jobs.distinct("user_id") == [ids[2]]
+
+    access.add(PHONE)
+    assert http.post(path, headers=HEADERS, json={"phone": PHONE}).status_code == 409
+    assert access.approval(PHONE) != approval
+    with pytest.raises(AppSessionExpired):
+        store.reserve(ids[0], {event: now}, "batch", now, 50, token_hash="0" * 64)
+    assert store.quotas.count_documents({}) == 1
+    conversations._finish_job(store, job, ["input"])
+    assert store.events.count_documents({}) == 2
+    cleanup = store.jobs.find_one({"_id": job["_id"]})
+    assert set(cleanup) == {"_id", "previous_status", "status", "created_at", "next_check_at", "file_id", "batch_id"}
+    client = Mock()
+    batch = client.batches.retrieve.return_value
+    batch.id, batch.status = "batch", "in_progress"
+    conversations._poll_job(store, cleanup, client, now)
+    client.batches.cancel.assert_called_once_with("batch")
+    assert store.jobs.find_one({"status": "purging"})
+    batch.status, batch.output_file_id, batch.error_file_id = "cancelled", "output", "error"
+    conversations._poll_job(store, cleanup, client, now)
+    assert {call.args[0] for call in client.files.delete.call_args_list} == {"input", "output", "error"}
+    client.files.with_streaming_response.content.assert_not_called()
+    assert store.jobs.count_documents({}) == 1
+
+
+def test_purge_rolls_back_profile_and_access_on_failure(team, monkeypatch):
+    _, store, legacy = team
+    access = app_access.get_app_access(legacy)
+    access.add(PHONE)
+    approval = access.approval(PHONE)
+    uid = uuid4()
+    legacy.upsert_app_user(child_user_id=uid, device_id=uuid4(), external_device_id="test",
+                           name="Test", parent_phone=PHONE, token_hash="a" * 64)
+    store.events.insert_one({"user_id": str(uid)})
+    collection = type(store.events)
+    delete = collection.delete_many
+
+    def interrupt(self, *args, **kwargs):
+        if self.name == "conversation_events":
+            raise RuntimeError("simulated failure")
+        return delete(self, *args, **kwargs)
+
+    monkeypatch.setattr(collection, "delete_many", interrupt)
+    with pytest.raises(RuntimeError, match="simulated failure"):
+        access.purge(PHONE, approval)
+    assert access.approval(PHONE) == approval
+    assert legacy.get_app_user_by_child_user_id(uid) is not None
+    assert store.events.count_documents({"user_id": str(uid)}) == 1
+
+
+@pytest.mark.parametrize("state", ["uploading", "uploaded", "creating", "cleanup"])
+def test_purge_reconciles_provider_files_without_submitting_or_importing(team, state):
+    _, store, legacy = team
+    access = app_access.get_app_access(legacy)
+    access.add(PHONE)
+    uid = uuid4()
+    legacy.upsert_app_user(child_user_id=uid, device_id=uuid4(), external_device_id="test",
+                           name="Test", parent_phone=PHONE, token_hash="a" * 64)
+    now = datetime.now(UTC)
+    job = store.reserve(str(uid), {"one": now}, "batch", now, 50)
+    changes = {"status": state}
+    expected = {"input"}
+    if state != "uploading":
+        changes["file_id"] = "input"
+    if state == "cleanup":
+        changes["files_to_delete"] = ["input", "output"]
+        expected.add("output")
+    store.jobs.update_one({"_id": job["_id"]}, {"$set": changes})
+    access.purge(PHONE, access.approval(PHONE))
+    client = Mock()
+    client.files.list.return_value = [
+        SimpleNamespace(filename=conversations._filename(job), id="input"),
+        SimpleNamespace(filename="other.jsonl", id="other"),
+    ]
+    if state == "creating":
+        client.batches.list.return_value = [SimpleNamespace(id="batch", metadata={"safemind_job": job["_id"]})]
+        client.batches.retrieve.return_value = SimpleNamespace(
+            status="completed", output_file_id="output", error_file_id=None,
+        )
+        expected.add("output")
+    cleanup = store.jobs.find_one({"status": "purging"})
+    client.files.delete.side_effect = conversations.TransportError("interrupted")
+    with pytest.raises(conversations.TransportError):
+        conversations._poll_job(store, cleanup, client, now)
+    client.files.delete.side_effect = None
+    conversations._poll_job(store, store.jobs.find_one({"status": "purging"}), client, now)
+    assert store.jobs.count_documents({}) == 0
+    assert {call.args[0] for call in client.files.delete.call_args_list} == expected
+    client.batches.create.assert_not_called()
+    client.files.with_streaming_response.content.assert_not_called()
 
 
 def test_team_shell_session_parent_summary_and_revocation(team):

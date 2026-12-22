@@ -92,24 +92,37 @@ def _result(body: dict, mode: str) -> tuple[dict | None, dict]:
                                           fallback=f"response_{status}")}
     if status != "completed":
         return None, {**usage, **_failure("result_import", fallback="invalid_response_status")}
-    content = [
-        part for item in _objects(body.get("output")) if item.get("type") == "message"
-        for part in _objects(item.get("content"))
-    ]
-    if any(part.get("type") == "refusal" for part in content):
+    messages = [item for item in _objects(body.get("output")) if item.get("type") == "message"]
+    if any(part.get("type") == "refusal" for msg in messages for part in _objects(msg.get("content"))):
         return None, {**usage, **_failure("model_response", fallback="refusal")}
-    if len(content) != 1 or content[0].get("type") != "output_text":
+    finals = [msg for msg in messages if msg.get("phase") == "final_answer"]
+    if len(finals) > 1:
+        return None, {**usage, **_failure("result_import", fallback="multiple_final_answers")}
+    # Older responses omit phase. Never treat commentary as a score payload.
+    selected = finals or [msg for msg in messages if msg.get("phase") is None]
+    if not selected:
         return None, {**usage, **_failure("result_import", fallback="unexpected_output")}
-    raw = content[0].get("text")
-    if isinstance(raw, str):
-        try:
-            scores = ConversationScores.model_validate_json(raw)
-        except ValidationError as exc:
-            code = "invalid_json" if exc.errors(include_input=False)[0]["type"] == "json_invalid" else "invalid_scores"
-            return None, {**usage, **_failure("score_validation", fallback=code)}
-        if scores.model_fields_set == set(SCORE_KEYS):
-            return scores.model_dump(), usage
-    return None, {**usage, **_failure("score_validation", fallback="invalid_scores")}
+    texts = []
+    for msg in selected:
+        content = msg.get("content")
+        if msg.get("status", "completed") != "completed" or not isinstance(content, list) or not content:
+            return None, {**usage, **_failure("result_import", fallback="invalid_message")}
+        for part in content:
+            if (not isinstance(part, dict) or part.get("type") != "output_text"
+                    or not isinstance(part.get("text"), str)):
+                return None, {**usage, **_failure("result_import", fallback="invalid_content")}
+            texts.append(part["text"])
+    # Validate the entire joined string. Two independent JSON objects must fail.
+    try:
+        scores = ConversationScores.model_validate_json("".join(texts))
+    except ValidationError as exc:
+        code = "invalid_json" if exc.errors(include_input=False)[0]["type"] == "json_invalid" else "invalid_scores"
+        if code == "invalid_json" and len(texts) > 1:
+            code = "invalid_multipart_json"
+        return None, {**usage, **_failure("score_validation", fallback=code)}
+    if scores.model_fields_set != set(SCORE_KEYS):
+        return None, {**usage, **_failure("score_validation", fallback="invalid_scores")}
+    return scores.model_dump(), usage
 
 
 def _object(value) -> dict:
@@ -220,7 +233,7 @@ def _finish_job(store: ConversationStore, job: dict, files: list[str], failure: 
     for event_id in job["attempts"]:
         store.finish_event(job, event_id, None, {"model": MODEL, "mode": job["mode"], **diagnostic})
     store.jobs.update_one(
-        {"_id": job["_id"], "status": {"$nin": ["cleanup", "done"]}},
+        {"_id": job["_id"], "status": {"$nin": ["cleanup", "done", "purging"]}},
         {"$set": {"status": "cleanup" if files else "done", "files_to_delete": files}},
     )
 
@@ -254,9 +267,51 @@ def _consume_file(store: ConversationStore, job: dict, client: OpenAI, file_id: 
     return malformed
 
 
+def _purge_files(store: ConversationStore, job: dict, client: OpenAI, now: datetime) -> None:
+    """Reconcile interrupted submissions without importing or submitting any work."""
+    key = {"_id": job["_id"], "status": "purging"}
+    age = now - job["created_at"].replace(tzinfo=UTC)
+    files = set(job.get("files_to_delete", []))
+    if job.get("file_id"):
+        files.add(job["file_id"])
+    if job["previous_status"] == "uploading":
+        files.update(f.id for f in client.files.list(purpose="batch") if f.filename == _filename(job))
+        if not files and age < timedelta(minutes=10):
+            return
+    if job["previous_status"] in {"creating", "pending"}:
+        batch_id = job.get("batch_id")
+        if not batch_id:
+            batch_id = next((b.id for b in client.batches.list()
+                             if (b.metadata or {}).get("safemind_job") == job["_id"]), None)
+            if batch_id:
+                store.jobs.update_one(key, {"$set": {"batch_id": batch_id}})
+        batch = None
+        if batch_id:
+            try:
+                batch = client.batches.retrieve(batch_id)
+            except NotFoundError:
+                pass
+        if batch is None and age < timedelta(hours=26):
+            return
+        if batch:
+            if batch.status not in TERMINAL:
+                if batch.status == "in_progress":
+                    client.batches.cancel(batch.id)
+                return
+            files.update(fid for fid in (batch.output_file_id, batch.error_file_id) if fid)
+    for file_id in files:
+        try:
+            client.files.delete(file_id)
+        except NotFoundError:
+            pass
+    store.jobs.delete_one(key)
+
+
 def _poll_job(store: ConversationStore, job: dict, client: OpenAI, now: datetime) -> None:
     state = job["status"]
-    if state == "uploading":
+    if state == "purging":
+        _purge_files(store, job, client, now)
+    elif state == "uploading":
         file = next((item for item in client.files.list(purpose="batch") if item.filename == _filename(job)), None)
         if file:
             store.jobs.update_one(
@@ -309,7 +364,7 @@ def _poll_job(store: ConversationStore, job: dict, client: OpenAI, now: datetime
             except NotFoundError:
                 pass
             store.jobs.update_one({"_id": job["_id"]}, {"$pull": {"files_to_delete": file_id}})
-        store.jobs.update_one({"_id": job["_id"]}, {"$set": {"status": "done"}})
+        store.jobs.update_one({"_id": job["_id"], "status": "cleanup"}, {"$set": {"status": "done"}})
     elif state == "direct":
         _finish_job(store, job, [])
 
@@ -329,7 +384,7 @@ def poll_conversation_jobs(store: ConversationStore, now: datetime) -> dict:
         try:
             _poll_job(store, job, client, now)
         except (APIError, TransportError) as exc:
-            metric = "cleanup_error" if job["status"] == "cleanup" else "poll_error"
+            metric = "cleanup_error" if job["status"] in {"cleanup", "purging"} else "poll_error"
             metrics.increment(f"conversation.batch.{metric}")
             logger.warning("Conversation Batch %s: %s", metric, type(exc).__name__)
             failures += 1

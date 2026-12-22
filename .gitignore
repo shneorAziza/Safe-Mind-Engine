@@ -29,6 +29,7 @@ data/*.sqlite3
 data/*.sqlite
 data/*.db
 data/*.jsonl
+/data/eval-2026-01-17.json
 github-safemind-backend/
 *.postman_collection.json
 *.postman_environment.json

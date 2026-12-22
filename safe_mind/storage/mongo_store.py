@@ -381,6 +381,7 @@ class MongoSignalStore:
         code_hash: str,
         expires_at: datetime,
         access_approval: str | None = None,
+        session=None,
     ) -> None:
         now = datetime.now(UTC)
         self._db().app_login_challenges.insert_one(
@@ -396,7 +397,7 @@ class MongoSignalStore:
                 "created_at": now,
                 "consumed_at": None,
                 "access_approval": access_approval,
-            }
+            }, session=session,
         )
 
     def consume_login_challenge(

@@ -198,15 +198,24 @@
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
     const remove = action === "remove";
+    const purge = action === "purge";
+    const [confirmation, setConfirmation] = useState("");
+    const confirmed = !purge || normalizeTestPhone(confirmation) === parent.phone;
     const edit = action === "edit";
     useEffect(() => { dialog.current.showModal(); }, []);
     async function submit(event) {
       event.preventDefault();
+      if (!confirmed || busy) return;
       const data = new FormData(event.currentTarget);
       setBusy(true);
       setError("");
       try {
         const url = ADMIN + "/parents" + (parent ? "/" + parent.id : "");
+        if (purge) {
+          const result = await request(url + "/purge", {body: {phone: confirmation}});
+          done(result);
+          return;
+        }
         await request(url, remove ? {method: "DELETE"} : {
           method: edit ? "PATCH" : "POST",
           body: {name: data.get("name"), phone: edit ? parent.phone : data.get("phone")},
@@ -215,20 +224,27 @@
       } catch (err) { setError(err.message); }
       finally { setBusy(false); }
     }
-    const title = remove ? "הסרת גישה" : edit ? "עדכון שם הורה" : "הוספת הורה";
+    const title = purge ? "מחיקת פרופיל לצמיתות" : remove ? "הסרת גישה" : edit ? "עדכון שם הורה" : "הוספת הורה";
     return h("dialog", {ref: dialog, className: "dialog panel", "aria-labelledby": "dialog-title",
       onCancel: (event) => { event.preventDefault(); if (!busy) close(); }},
       h("form", {className: "stack", onSubmit: submit},
         h("h2", {id: "dialog-title"}, title),
-        remove ? h("p", null, "הסרת ", value(parent.phone),
+        purge ? h(React.Fragment, null,
+          h("p", null, "הפרופיל של ", parent.name || "ההורה", " (", value(parent.phone),
+            ") יימחק יחד עם כל המכשירים המשויכים אליו (", number(parent.devices.length),
+            "), הציונים, ההתראות והיסטוריית השימוש. לא ניתן לבטל פעולה זו."),
+          h("p", {className: "muted"}, "ניקוי קובצי עיבוד פתוחים אצל הספק עשוי להימשך לאחר המחיקה."),
+          input("לאישור, הקלידו את מספר הטלפון של ההורה", {type: "tel", dir: "ltr", required: true,
+            autoComplete: "off", maxLength: 40, value: confirmation, onChange: set(setConfirmation)}))
+        : remove ? h("p", null, "הסרת ", value(parent.phone),
           " תבטל את הגישה של כל המכשירים למערכת. היסטוריית השימוש תישמר.") : h(React.Fragment, null,
           input("שם ההורה", {name: "name", defaultValue: parent?.name || "", required: true, maxLength: 120, autoFocus: true}),
           !edit && input("מספר טלפון", {name: "phone", type: "tel", dir: "ltr", placeholder: "+972…", required: true})),
         notice(error),
         h("div", {className: "actions dialog-actions"},
-          button("ביטול", close, {disabled: busy, className: "secondary", autoFocus: remove}),
-          h("button", {disabled: busy, className: remove ? "danger-solid" : ""},
-            busy ? "שומר…" : remove ? "אישור הסרת גישה" : "שמירה"))));
+          button("ביטול", close, {disabled: busy, className: "secondary", autoFocus: remove || purge}),
+          h("button", {disabled: busy || !confirmed, className: remove || purge ? "danger-solid" : ""},
+            busy ? "שומר…" : purge ? "מחיקה לצמיתות" : remove ? "אישור הסרת גישה" : "שמירה"))));
   }
 
   function parentStats(parent) {
@@ -242,7 +258,11 @@
     ];
   }
 
-  function ParentRow({parent, remove}) {
+  function ParentRow({parent, openDialog}) {
+    const choose = action => event => {
+      event.currentTarget.closest("details").open = false;
+      openDialog({action, parent});
+    };
     const name = parent.name || "שם הורה חסר";
     const registration = parent.registered_at ? value(
       new Intl.DateTimeFormat("he-IL", {dateStyle: "short", timeZone: "Asia/Jerusalem"})
@@ -261,16 +281,15 @@
       h("td", {className: "wide-cell", role: "cell"}, number(parent.alerts)),
       h("td", {className: "wide-cell", role: "cell"}, registration),
       h("td", {className: "parent-actions", role: "cell"},
-        h("details", {className: "row-menu", onKeyDown: (event) => {
+        h("details", {className: "row-menu", name: "parent-actions", onKeyDown: (event) => {
           if (event.key !== "Escape" || !event.currentTarget.open) return;
           event.currentTarget.open = false;
           event.currentTarget.querySelector("summary").focus();
         }},
           h("summary", {"aria-label": "פעולות עבור " + name}, h("span", {"aria-hidden": true}, "···")),
-          button("הסרת גישה", (event) => {
-            event.currentTarget.closest("details").open = false;
-            remove(parent);
-          }, {className: "plain danger"}))),
+          h("div", {className: "row-menu-options"},
+            button("הסרת גישה", choose("remove"), {className: "plain"}),
+            button("מחיקת פרופיל לצמיתות", choose("purge"), {className: "plain danger"})))),
       h("td", {className: "mobile-details", role: "cell"},
         h("details", {className: "disclosure"}, h("summary", null, "נתוני שימוש והרשמה"),
           stats(parentStats(parent).slice(1)))));
@@ -281,6 +300,7 @@
     const [filter, setFilter] = useState("");
     const [status, setStatus] = useState("");
     const [dialog, setDialog] = useState(null);
+    const [deleted, setDeleted] = useState(null);
     const rows = parents.data?.parents || [];
     const search = filter.trim().toLowerCase();
     const matches = rows.filter(row => (!status || row.status === status) && (!search ||
@@ -289,6 +309,8 @@
           row.phone.replace(/^\+972/, "0").includes(search.replace(/\D/g, ""))))));
     return h("div", {className: "stack dashboard"},
       heading("דשבורד"),
+      deleted && h("p", {role: "status"}, "הפרופיל נמחק.",
+        deleted.pending_cleanup > 0 && " ניקוי הקבצים אצל הספק ממשיך ברקע."),
       h("section", {className: "stack", "aria-label": "הורים מורשים"},
         h("div", {className: "parent-filters"},
           h("div", {className: "parent-search"}, h(Icon, {name: "search"}),
@@ -305,12 +327,12 @@
             ["הורה", "סטטוס", "פעילות אחרונה", "שיחות", "שימוש", "התראות", "הרשמה", "פעולות"]
               .map(label => h("th", {role: "columnheader", scope: "col", key: label}, label)))),
           h("tbody", {role: "rowgroup"}, matches.map(parent => h(ParentRow, {
-            key: parent.id, parent, remove: item => setDialog({action: "remove", parent: item}),
+            key: parent.id, parent, openDialog: setDialog,
           }))))
           : empty(rows.length ? "אין הורים שמתאימים לחיפוש." : "עוד אין הורים מורשים. הוסיפו הורה כדי לאפשר הרשמה."))
           : !parents.error && loading()),
       dialog && h(ParentDialog, {...dialog, close: () => setDialog(null),
-        done: () => { setDialog(null); parents.reload(); }}));
+        done: result => { setDeleted(result || null); setDialog(null); parents.reload(); }}));
   }
 
   function scoreHeader(prefix = [], cost = false) {

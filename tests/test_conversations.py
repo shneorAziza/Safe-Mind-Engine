@@ -63,6 +63,43 @@ def test_model_result_does_not_fill_missing_scores_with_defaults():
     assert conversations._result(body, "batch")[0] is None
 
 
+def _message(*texts, phase=None):
+    msg = {"type": "message", "content": [{"type": "output_text", "text": t} for t in texts]}
+    if phase is not None:
+        msg["phase"] = phase
+    return msg
+
+
+@pytest.mark.parametrize("mode", ["direct", "batch"])
+def test_result_joins_score_fragments_and_prefers_final_answer(mode):
+    raw = json.dumps(_scores(7))
+    final = _message(raw[:9], raw[9:], phase="final_answer")
+    body = {"status": "completed", "output": [
+        {"type": "reasoning"}, _message("private", phase="commentary"), _message("other"), final,
+    ]}
+    assert conversations._result(body, mode) == (_scores(7), {"model": conversations.MODEL, "mode": mode})
+    body["output"] = [_message(raw[:9]), _message(raw[9:])]
+    assert conversations._result(body, mode)[0] == _scores(7)
+
+
+@pytest.mark.parametrize(("output", "code"), [
+    ([_message(json.dumps(_scores(i)), phase="final_answer") for i in (2, 9)], "multiple_final_answers"),
+    ([_message(json.dumps(_scores(i))) for i in (2, 9)], "invalid_multipart_json"),
+    ([_message(json.dumps(_scores(3)), phase="commentary")], "unexpected_output"),
+    ([_message("private", None)], "invalid_content"),
+    ([{**_message(json.dumps(_scores(2))), "status": "incomplete"}], "invalid_message"),
+    ([_message('{"risk":', "3}")], "invalid_scores"),
+    ([_message("", json.dumps(_scores(11)))], "invalid_scores"),
+    ([{"type": "message", "content": [{"type": "refusal", "refusal": "private"}]},
+      _message(json.dumps(_scores(3)), phase="final_answer")], "refusal"),
+])
+def test_result_rejects_ambiguous_or_invalid_scores_without_saving_content(output, code):
+    scores, usage = conversations._result({"status": "completed", "output": output}, "batch")
+    assert scores is None
+    assert usage["failure_code"] == code
+    assert "private" not in json.dumps(usage)
+
+
 def test_batch_consumes_partial_results_by_id_then_queues_file_deletion():
     job = {"_id": "job", "status": "pending", "batch_id": "batch", "file_id": "input",
            "attempts": {"one": 1, "two": 1}, "mode": "batch"}
@@ -247,7 +284,7 @@ def test_conversation_worker_sends_only_when_enabled_and_claims_once(monkeypatch
 
 
 def test_app_api_preserves_pending_ack_and_never_echoes_invalid_transcript(monkeypatch):
-    user = SimpleNamespace(child_user_id=uuid4(), external_device_id="device")
+    user = SimpleNamespace(child_user_id=uuid4(), external_device_id="device", token_hash="a" * 64)
     event_id = str(uuid4())
     store = Mock()
     store.reserve.return_value = {"attempts": {event_id: 1}}

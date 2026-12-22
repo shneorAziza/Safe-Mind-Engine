@@ -1,6 +1,6 @@
 # SafeMind Project Status
 
-Last updated 2026-12-09
+Last updated 2026-12-22
 
 This is the current handoff. Update it at the end of every session with the
 implementation, verification and deployment state. Keep durable design rules
@@ -8,6 +8,28 @@ in [AI_AGENT_CONTEXT.md](AI_AGENT_CONTEXT.md) and rollout instructions in the
 [AWS runbook](../deploy/aws/README.md).
 
 ## Production
+
+- 2026-12-22 deployed output parsing and permanent profile deletion.
+  Both worker stacks reached UPDATE_COMPLETE with only ImageUri changed.
+  API alias safe-mind-api:prod switched to version 7 at 07:01:04 UTC.
+  All three functions use safe-mind-api:output-purge-20261222 digest
+  `sha256:cced23a064fedd3627a79aea080ab35560d53d53a927114d1dd8b50c73e5a773`.
+  API rollback target is version 6. Keep the new worker for purging jobs.
+  Private and public readiness, admin shell, JS and CSS byte comparisons
+  and unauthorized parent list rejection passed. Both five-minute schedules
+  remained enabled and targeted the correct functions. CloudWatch showed
+  five jobs polled, zero polling errors, one waiting day, no sends or
+  reviews and a successful availability run. No production deletion tested.
+- Before rollout, 370 non-Eval events succeeded, 38 failed (16 unexpected_output,
+  22 without codes), five pending. The latest 20 settled events succeeded
+  before release. A local heartbeat is scheduled Dec 23–25 at 08:30 Israel
+  time for post-release comparisons. The original cause remains unconfirmed.
+
+- 2026-12-21 read-only review confirmed API alias version 6 and phone
+  allowlist enforcement. Across non-Eval conversation dates Dec 10–20 UTC,
+  164 successful Batch results used exactly 50 output tokens each, while
+  all 15 failures used 99–140 and reported result_import/unexpected_output.
+  The original response shapes are unavailable. No production changes.
 
 - On 2026-12-09, deployed API version 6 with a console-only correction for
   coverage percentages, missing-reason counts and baseline badges. The image
@@ -24,6 +46,10 @@ in [AI_AGENT_CONTEXT.md](AI_AGENT_CONTEXT.md) and rollout instructions in the
   Before committing the release source, a read-only check reconfirmed API
   version 6, active conversation coverage and public readiness HTTP 200.
   No deployment or test suite run was performed during the source handoff.
+  GitHub PR #1 was checked read-only. It was mergeable into `main` and
+  contained only the published release source commit. GitHub reported no
+  CI statuses or workflow runs for that commit. Implementation and deployment
+  were unchanged during the merge review, and tests were not rerun.
 
 - On 2026-12-09, deployed conversation diagnostics in `safe-mind-api:prod`
   version 5 and updated both workers to image
@@ -185,6 +211,8 @@ in [AI_AGENT_CONTEXT.md](AI_AGENT_CONTEXT.md) and rollout instructions in the
 
 ## Staging
 
+- 2026-12-22 no separate staging deployment or live deletion test.
+
 - The console correction and scoped historical update used synthetic checks and
   a private Lambda candidate. No separate AWS staging deployment was made.
 
@@ -217,11 +245,72 @@ in [AI_AGENT_CONTEXT.md](AI_AGENT_CONTEXT.md) and rollout instructions in the
 
 ## Implemented locally
 
+- 2026-12-22 release checks passed 149 tests on disposable MongoDB 8,
+  Ruff, JS syntax, diff checks, four container handler imports, split JSON
+  parsing and image environment-file exclusion. Removed the test container.
+  Source push remains with the user. Fast-forwarded local main to origin/main
+  (481deb3) and verified the uncommitted release diff was preserved. Added
+  the local Eval JSON file to .gitignore. No deployment or suite rerun for
+  the branch switch.
+
+- 2026-12-21 moved permanent deletion from the profile to the dashboard
+  three-dot menu beside access removal. Chrome verified both menu entries,
+  removal from the profile, phone confirmation and cancellation on isolated
+  synthetic MongoDB data. JS syntax and diff checks passed. The preview
+  was subsequently stopped and port 8077 refused connections. No deletion,
+  implementation change during shutdown, suite rerun, staging or production change.
+
+- 2026-12-21 added permanent deletion for team-managed parent profiles.
+  POST /admin/api/parents/{approval_id}/purge verifies the phone
+  and approval together. Access removal still retains history. The purge
+  transaction removes the approval, OTP challenges, all matching devices,
+  legacy records, events, quotas, Android assignments, days and jobs.
+  Detached purging jobs reconcile/cancel outstanding batches and delete
+  provider files asynchronously. Roll out worker support before exposing
+  the API action. Production and staging unchanged. No real profiles deleted.
+  This covers active MongoDB records, not backups, device storage, already
+  transmitted messages or provider retention beyond file cleanup.
+- 149 tests passed on a disposable MongoDB 8 replica set, including rollback,
+  stale authorization, cross-family and Eval isolation, late results and
+  provider cleanup retries. One existing Mangum warning. Ruff, JS syntax,
+  a Node confirmation component fixture and git diff --check passed. The
+  temporary database was stopped. Browser E2E and live provider deletion
+  were not tested. Validate both on synthetic staging data before release.
+
+- 2026-12-21 local fix for Direct and Batch imports prefers one final_answer,
+  joins text fragments, supports unphased output and rejects ambiguous or
+  malformed responses with fixed codes. Replayed all 71 synthetic results
+  in both modes with identical scores and usage after adding commentary and
+  splitting text. All 143 tests passed with isolated MongoDB 8 (10 new cases).
+  Warnings concerned Mangum and pytest cache permissions. Ruff on both edited
+  Python files and git diff --check passed. The temporary database was stopped.
+  No staging or production rollout.
+
+  All 68 live synthetic Direct samples with
+  unchanged scoring instructions and three modified controls passed import.
+  Full synthetic responses are in ignored local data/luna-*-20261221.jsonl
+  files. Splitting one valid JSON response across two output_text parts
+  reproduced unexpected_output locally while SDK aggregation restored it.
+  This does not establish the historical cause.
+
+- 2026-12-22 recovered the completed synthetic Batch after a collector
+  connection error. Saved 16 unique rows locally and confirmed provider
+  input and output file deletion. All 16 had one final_answer with one
+  content part and 50 output tokens. Both 2095395 and the local importer
+  accepted all 16 with identical scores, also matching on 68 Direct controls.
+  See data/luna-comparison-20261221.log. No unexpected_output reproduced.
+  Real-world improvement remains unverified. No implementation changes,
+  full suite rerun, staging or production changes.
+
 - On 2026-12-09, checked the console correction with JavaScript syntax and
   rendered-element fixtures covering percentages, missing counts, and baseline
   and low-coverage statuses. A disposable local MongoDB replica set verified
   the scoped historical transaction, a repeat run, unchanged finalized records,
   and zero queued deliveries. The full suite was not rerun for this follow-up.
+  A local cleanup check confirmed that both disposable MongoDB containers
+  were removed and ports 8077 and 27089 had no listeners. No application server
+  was started for this release. The cleanup check changed neither the
+  implementation nor staging or production and did not rerun tests.
 
 - On 2026-12-09, implemented optional two-thirds score coverage for daily
   closure and per-attempt diagnostics for Batch and Direct. Open-day revisions

@@ -63,7 +63,8 @@ def android_client(monkeypatch, replica_store):
         def now(cls, tz=None):
             return NOW
 
-    user = SimpleNamespace(child_user_id=uuid4(), external_device_id="device")
+    user = SimpleNamespace(child_user_id=uuid4(), external_device_id="device", token_hash="a" * 64)
+    replica_store.db.app_users.insert_one({"child_user_id": str(user.child_user_id), "token_hash": user.token_hash})
     monkeypatch.setattr(app_auth, "datetime", Clock)
     monkeypatch.setattr(app_auth, "get_conversation_store", lambda: replica_store)
     monkeypatch.setattr(settings, "conversation_mode", "batch")
@@ -299,7 +300,7 @@ def test_direct_transient_failure_then_terminal_ack(monkeypatch, replica_store, 
 
 
 def test_grouping_setting_keeps_full_transcript_client_and_disabled_android_compatible(monkeypatch):
-    user = SimpleNamespace(child_user_id=uuid4(), external_device_id="device")
+    user = SimpleNamespace(child_user_id=uuid4(), external_device_id="device", token_hash="a" * 64)
     monkeypatch.setitem(app.dependency_overrides, app_auth.require_app_user, lambda: user)
     store = Mock()
     store.reserve.return_value = None

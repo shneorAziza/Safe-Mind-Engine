@@ -28,6 +28,13 @@ contain no clinical diagnosis.
   enforcement is enabled. Revoke all of a removed parent's device tokens
   and reset availability monitoring atomically. Keep user history and work
   that was already accepted.
+- Keep permanent profile deletion separate from access revocation. The team
+  profile action requires the current approval ID and matching normalized
+  phone. Purge all its devices and profile-owned MongoDB data atomically,
+  preserving independent Eval runs. Serialize allowlisted OTP writes and
+  app reservations with deletion. Keep only detached provider cleanup jobs
+  until the worker reconciles and removes Batch files. Never import results
+  or submit new work from a purging job.
 - Use MongoDB Atlas for production storage. Conversation mode requires MongoDB
   transactions on a replica set. SQLite is for supported local and test paths.
 

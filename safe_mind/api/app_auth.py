@@ -23,7 +23,7 @@ from safe_mind.schemas.ingestion import (
 )
 from safe_mind.storage.factory import get_signal_store
 from safe_mind.storage.app_access import normalize_access_phone
-from safe_mind.storage.conversations import ConversationQuotaExceeded, get_conversation_store
+from safe_mind.storage.conversations import AppSessionExpired, ConversationQuotaExceeded, get_conversation_store
 from safe_mind.storage.models import AppUser
 
 router = APIRouter(prefix="/v1", tags=["app-auth"])
@@ -185,8 +185,8 @@ def start_auth(payload: StartAuthRequest) -> StartAuthResponse:
     )
     if access is None:
         store.create_login_challenge(**challenge)
-    else:
-        access.store.create_login_challenge(**challenge, access_approval=approval)
+    elif not access.create_challenge(canonical, approval, **challenge):
+        raise _app_access_denied()
 
     return StartAuthResponse(
         challenge_id=challenge_id,
@@ -281,12 +281,15 @@ def ingest_app_messages(
     _require_registered_device(payload.device_id, user)
 
     if settings.conversation_mode != "legacy":
-        if settings.conversation_app_grouping and all(
-            message.source_type == "accessibility" and message.sender is not None
-            for message in payload.messages
-        ):
-            return _ingest_android_messages(payload, user)
-        return _ingest_conversations(payload, user)
+        try:
+            if settings.conversation_app_grouping and all(
+                message.source_type == "accessibility" and message.sender is not None
+                for message in payload.messages
+            ):
+                return _ingest_android_messages(payload, user)
+            return _ingest_conversations(payload, user)
+        except AppSessionExpired:
+            raise _app_access_denied() from None
 
     events: list[AppAcceptedMessage] = []
     for message in payload.messages:
@@ -358,6 +361,7 @@ def _ingest_android_messages(payload: AppMessagesRequest, user: AppUser) -> Andr
     job, assignments, transcripts = store.reserve_android(
         user_id, turns, mode, datetime.now(UTC), settings.conversation_daily_limit,
         transcript_byte_budget(settings.conversation_app_context_tokens),
+        token_hash=user.token_hash,
     )
     if job:
         if mode == "direct":
@@ -367,6 +371,8 @@ def _ingest_android_messages(payload: AppMessagesRequest, user: AppUser) -> Andr
 
     event_ids = list(dict.fromkeys(key for ids in assignments.values() for key in ids))
     rows = store.get_events(user_id, event_ids)
+    if not rows.keys() >= set(event_ids):
+        raise AppSessionExpired()
     if any(
         rows[key]["status"] == "submitting"
         or (rows[key]["status"] == "failed" and rows[key]["attempt"] == 1)
@@ -424,7 +430,7 @@ def _ingest_conversations(payload: AppMessagesRequest, user: AppUser) -> AppMess
         transcripts.setdefault(key, message.text)
     mode = settings.conversation_mode
     try:
-        job = store.reserve(user_id, items, mode, now, settings.conversation_daily_limit)
+        job = store.reserve(user_id, items, mode, now, settings.conversation_daily_limit, token_hash=user.token_hash)
     except ConversationQuotaExceeded as exc:
         raise HTTPException(
             status_code=429,
@@ -437,6 +443,8 @@ def _ingest_conversations(payload: AppMessagesRequest, user: AppUser) -> AppMess
         else:
             submit_batch(store, job, transcripts)
     rows = store.get_events(user_id, keys)
+    if not rows.keys() >= set(keys):
+        raise AppSessionExpired()
     if any(rows[key]["status"] == "submitting" or (
         rows[key]["status"] == "failed" and rows[key]["attempt"] < 2
     ) for key in keys):

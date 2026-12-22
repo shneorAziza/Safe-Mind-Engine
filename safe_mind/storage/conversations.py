@@ -17,6 +17,10 @@ class ConversationQuotaExceeded(Exception):
         self.reset_at = reset_at
 
 
+class AppSessionExpired(Exception):
+    pass
+
+
 def alert_cutoff(day: date) -> datetime:
     return datetime.combine(day + timedelta(days=1), time(0, 5), tzinfo=UTC)
 
@@ -38,6 +42,7 @@ class ConversationStore:
 
     def reserve(
         self, user_id: str, items: dict[str, datetime], mode: str, now: datetime, limit: int,
+        *, token_hash: str | None = None,
     ) -> dict | None:
         """Atomically reserve all new events in the request and claim eligible retries."""
         def reserve_transaction(session, quota_id, remaining):
@@ -53,11 +58,12 @@ class ConversationStore:
             ]
             return self._save_reservation(session, quota_id, user_id, new, retry, mode, now)
 
-        return self._with_quota(user_id, now, limit, reserve_transaction)
+        return self._with_quota(user_id, now, limit, reserve_transaction, token_hash)
 
     def reserve_android(
         self, user_id: str, turns: dict[str, CapturedTurn], mode: str,
         now: datetime, limit: int, budget: int,
+        *, token_hash: str | None = None,
     ) -> tuple[dict | None, dict[str, list[str]], dict[str, str]]:
         def reserve_transaction(session, quota_id, remaining):
             assignments = {
@@ -102,21 +108,23 @@ class ConversationStore:
             )
             return job, {**assignments, **new_assignments}, transcripts
 
-        return self._with_quota(user_id, now, limit, reserve_transaction)
+        return self._with_quota(user_id, now, limit, reserve_transaction, token_hash)
 
-    def _with_quota(self, user_id, now, limit, reserve):
+    def _with_quota(self, user_id, now, limit, reserve, token_hash):
         quota_id = f"{user_id}:{now.date()}"
-        # Create outside the transaction so concurrent first requests share the same lock row.
-        try:
-            self.quotas.update_one({"_id": quota_id}, {"$setOnInsert": {"used": 0}}, upsert=True)
-        except DuplicateKeyError:
-            pass
 
         def reserve_transaction(session):
-            # Write first to serialize requests for the same user and intake day.
+            # Serialize app reservations with purge, including a first request after midnight.
+            if token_hash is not None:
+                locked = self.db.app_users.update_one(
+                    {"child_user_id": user_id, "token_hash": token_hash},
+                    {"$inc": {"reservation_revision": 1}}, session=session,
+                )
+                if not locked.matched_count:
+                    raise AppSessionExpired()
             quota = self.quotas.find_one_and_update(
-                {"_id": quota_id}, {"$inc": {"revision": 1}},
-                return_document=ReturnDocument.AFTER, session=session,
+                {"_id": quota_id}, {"$inc": {"revision": 1}, "$setOnInsert": {"used": 0}},
+                upsert=True, return_document=ReturnDocument.AFTER, session=session,
             )
             return reserve(session, quota_id, max(0, limit - quota["used"]))
 
